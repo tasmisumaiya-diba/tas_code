@@ -6,16 +6,34 @@ import com.tascode.codebridge.ir.*;
 import com.tascode.codebridge.language.Language;
 import com.tascode.codebridge.language.LanguageGenerator;
 import java.util.List;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
 
 /** Generates Java classes containing the supported static-method IR subset. */
 public final class JavaGenerator implements LanguageGenerator {
+    private final ThreadLocal<Boolean> localScannerForMain = ThreadLocal.withInitial(() -> false);
+
     @Override public Language language() { return Language.JAVA; }
 
     @Override public GenerationResult generate(IrNode root) {
         if (!(root instanceof Program program)) {
             return new GenerationResult(null, List.of(Diagnostic.withoutLocation(Severity.ERROR, "CB-GEN-JAVA-ROOT", "Java generation requires a program node.")));
         }
-        StringBuilder out = new StringBuilder("public class TasCodeGenerated {\n");
+        boolean localScanner = canUseLocalScanner(program);
+        localScannerForMain.set(localScanner);
+        try {
+            return generateProgram(program);
+        } finally {
+            localScannerForMain.remove();
+        }
+    }
+
+    private GenerationResult generateProgram(Program program) {
+        boolean hasInput = containsIntegerInput(program) || containsCharInput(program);
+        StringBuilder out = new StringBuilder();
+        if (hasInput) out.append("import java.util.Scanner;\n\n");
+        out.append("public class TasCodeGenerated {\n");
         for (GlobalVariableDeclaration global : program.globals()) {
             out.append("    ").append(global.visibility().isBlank() ? "" : global.visibility() + " ").append("static ");
             if (global.readOnly()) out.append("final ");
@@ -69,7 +87,7 @@ public final class JavaGenerator implements LanguageGenerator {
             out.append("    }\n\n");
         }
         if (!program.globals().isEmpty()) out.append("\n");
-        if (containsIntegerInput(program)) out.append("    private static final java.util.Scanner CODEBRIDGE_INPUT = new java.util.Scanner(System.in).useLocale(java.util.Locale.ROOT);\n");
+        if (hasInput && !localScannerForMain.get()) out.append("    private static final Scanner CODEBRIDGE_INPUT = new Scanner(System.in).useLocale(java.util.Locale.ROOT);\n");
         if (containsCharInput(program)) out.append("    private static char codeBridgeReadCharOr(char previous) { String next = CODEBRIDGE_INPUT.findWithinHorizon(\"(?s).\", 0); return next == null ? previous : next.charAt(0); }\n");
         try {
             for (FunctionDeclaration function : program.functions()) {
@@ -111,15 +129,240 @@ public final class JavaGenerator implements LanguageGenerator {
 
     private void block(StringBuilder out, BlockStatement block, int depth, boolean javaEntryPoint) {
         out.append("{\n");
-        List<Statement> statements = block.statements();
+        List<Statement> statements = flattenSyntheticReadBlocks(block.statements());
+        Map<String, String> pendingReadDeclarations = new HashMap<>();
+        boolean localScanner = javaEntryPoint && depth == 1 && localScannerForMain.get();
+        if (localScanner) out.append("    ".repeat(depth + 1)).append("Scanner input = new Scanner(System.in);\n");
         for (int i = 0; i < statements.size(); i++) {
             Statement current = statements.get(i);
             if (javaEntryPoint && i == statements.size() - 1 && isZeroReturn(current)) continue;
+            if (current instanceof VariableDeclaration variable && localScannerForMain.get()
+                    && isDefaultInitializer(variable) && i + 1 < statements.size()) {
+                CallExpression read = inputAssignment(statements.get(i + 1), variable.name());
+                if (read != null && !referencesName(read, variable.name())) {
+                    out.append("    ".repeat(depth + 1)).append(javaType(variable.type())).append(' ')
+                            .append(variable.name()).append(" = ");
+                    expression(out, read);
+                    out.append(";\n");
+                    i++;
+                    continue;
+                }
+            }
+            if (current instanceof VariableDeclaration variable && isDefaultInitializer(variable)
+                    && findDeferredInputAssignment(statements, i, variable.name()) >= 0) {
+                if (localScannerForMain.get()) {
+                    pendingReadDeclarations.put(variable.name(), variable.type());
+                    continue;
+                }
+                if (variable.initializer().isEmpty()) {
+                    out.append("    ".repeat(depth + 1)).append(javaType(variable.type())).append(' ')
+                            .append(variable.name()).append(" = ").append(javaDefault(variable.type())).append(";\n");
+                    continue;
+                }
+            }
+            if (current instanceof VariableDeclaration variable && isDefaultInitializer(variable)
+                    && i + 1 < statements.size() && statements.get(i + 1) instanceof IfStatement conditional) {
+                IfStatement localized = localizeIntoBranch(variable, conditional, statements.subList(i + 2, statements.size()));
+                if (localized != null) {
+                    out.append("    ".repeat(depth + 1));
+                    statement(out, localized, depth + 1, javaEntryPoint);
+                    out.append('\n');
+                    i++;
+                    continue;
+                }
+            }
+            if (current instanceof VariableDeclaration variable && isRemovableUnusedDefault(variable, statements, i)) continue;
+            if (current instanceof ExpressionStatement first && i + 1 < statements.size()
+                    && isPrintFollowedByNewline(first, statements.get(i + 1))) {
+                CallExpression print = (CallExpression) first.expression();
+                out.append("    ".repeat(depth + 1)).append("System.out.println(");
+                expression(out, print.arguments().getFirst());
+                out.append(");\n");
+                i++;
+                continue;
+            }
+            String readTarget = inputAssignmentTarget(current);
+            if (readTarget != null && pendingReadDeclarations.containsKey(readTarget)) {
+                out.append("    ".repeat(depth + 1)).append(javaType(pendingReadDeclarations.remove(readTarget)))
+                        .append(' ').append(readTarget).append(" = ");
+                expression(out, inputAssignment(current, readTarget));
+                out.append(";\n");
+                continue;
+            }
             out.append("    ".repeat(depth + 1));
             statement(out, current, depth + 1, javaEntryPoint);
             out.append('\n');
         }
+        if (localScanner && !hasNonZeroEntryReturn(block)) out.append("    ".repeat(depth + 1)).append("input.close();\n");
         out.append("    ".repeat(depth)).append('}');
+    }
+
+    private List<Statement> flattenSyntheticReadBlocks(List<Statement> source) {
+        ArrayList<Statement> flattened = new ArrayList<>();
+        for (Statement statement : source) {
+            if (statement instanceof BlockStatement nested && isSyntheticReadBlock(nested)) flattened.addAll(nested.statements());
+            else flattened.add(statement);
+        }
+        return List.copyOf(flattened);
+    }
+
+    private int findDeferredInputAssignment(List<Statement> statements, int declarationIndex, String name) {
+        for (int i = declarationIndex + 1; i < statements.size(); i++) {
+            Statement candidate = statements.get(i);
+            if (name.equals(inputAssignmentTarget(candidate))) return i;
+            if (referencesName(candidate, name)) return -1;
+            if (candidate instanceof VariableDeclaration || inputAssignmentTarget(candidate) != null) continue;
+            return -1;
+        }
+        return -1;
+    }
+
+    private String inputAssignmentTarget(Statement statement) {
+        if (statement instanceof BlockStatement nested && nested.statements().size() == 1)
+            return inputAssignmentTarget(nested.statements().getFirst());
+        if (!(statement instanceof ExpressionStatement expression)
+                || !(expression.expression() instanceof AssignmentExpression assignment)
+                || !(assignment.target() instanceof NameExpression target)
+                || !(assignment.value() instanceof CallExpression call)
+                || !call.callee().startsWith("__codebridge_read_")) return null;
+        return target.name();
+    }
+
+    private CallExpression inputAssignment(Statement statement, String name) {
+        if (statement instanceof BlockStatement nested && nested.statements().size() == 1)
+            return inputAssignment(nested.statements().getFirst(), name);
+        if (!(statement instanceof ExpressionStatement expression)
+                || !(expression.expression() instanceof AssignmentExpression assignment)
+                || !(assignment.target() instanceof NameExpression target) || !target.name().equals(name)
+                || !(assignment.value() instanceof CallExpression call)
+                || !call.callee().startsWith("__codebridge_read_")) return null;
+        return call;
+    }
+
+    private String javaDefault(String type) {
+        return switch (type) {
+            case "boolean", "bool", "_Bool" -> "false";
+            case "char" -> "'\\0'";
+            case "float" -> "0.0f";
+            case "double" -> "0.0d";
+            case "long", "c-long" -> "0L";
+            default -> "0";
+        };
+    }
+
+    private boolean isDefaultInitializer(VariableDeclaration variable) {
+        if (variable.initializer().isEmpty()) return true;
+        if (!(variable.initializer().orElseThrow() instanceof LiteralExpression literal)) return false;
+        Object value = literal.value();
+        return value instanceof Number number && number.doubleValue() == 0.0d
+                || Boolean.FALSE.equals(value) || Character.valueOf('\0').equals(value);
+    }
+
+    private boolean isRemovableUnusedDefault(VariableDeclaration variable, List<Statement> statements, int index) {
+        if (variable.initializer().isEmpty() || !isDefaultInitializer(variable)) return false;
+        for (int i = index + 1; i < statements.size(); i++)
+            if (referencesName(statements.get(i), variable.name())) return false;
+        return true;
+    }
+
+    private IfStatement localizeIntoBranch(VariableDeclaration variable, IfStatement conditional, List<Statement> following) {
+        String name = variable.name();
+        if (referencesName(conditional.condition(), name)
+                || conditional.elseBranch().map(branch -> referencesName(branch, name)).orElse(false)
+                || following.stream().anyMatch(statement -> referencesName(statement, name))) return null;
+        Statement rewritten = initializeAtBranchStart(conditional.thenBranch(), variable);
+        if (rewritten == null) return null;
+        return new IfStatement(conditional.irVersion(), conditional.sourceSpan(), conditional.condition(), rewritten, conditional.elseBranch());
+    }
+
+    private Statement initializeAtBranchStart(Statement branch, VariableDeclaration variable) {
+        String name = variable.name();
+        if (branch instanceof BlockStatement nested && !nested.statements().isEmpty()) {
+            Statement first = nested.statements().getFirst();
+            if (!(first instanceof ExpressionStatement expression)
+                    || !(expression.expression() instanceof AssignmentExpression assignment)
+                    || !(assignment.target() instanceof NameExpression target) || !target.name().equals(name)
+                    || referencesName(assignment.value(), name)) return null;
+            VariableDeclaration initialized = new VariableDeclaration(variable.irVersion(), variable.sourceSpan(),
+                    name, variable.type(), java.util.Optional.of(assignment.value()));
+            ArrayList<Statement> replacement = new ArrayList<>(nested.statements());
+            replacement.set(0, initialized);
+            return new BlockStatement(nested.irVersion(), nested.sourceSpan(), replacement);
+        }
+        if (branch instanceof ExpressionStatement expression
+                && expression.expression() instanceof AssignmentExpression assignment
+                && assignment.target() instanceof NameExpression target && target.name().equals(name)
+                && !referencesName(assignment.value(), name)) {
+            return new VariableDeclaration(variable.irVersion(), variable.sourceSpan(), name, variable.type(),
+                    java.util.Optional.of(assignment.value()));
+        }
+        return null;
+    }
+
+    private boolean referencesName(Statement statement, String name) {
+        if (statement instanceof BlockStatement block) return block.statements().stream().anyMatch(child -> referencesName(child, name));
+        if (statement instanceof VariableDeclaration variable) return variable.initializer().map(value -> referencesName(value, name)).orElse(false);
+        if (statement instanceof ArrayDeclaration array) return referencesName(array.size(), name);
+        if (statement instanceof ExpressionStatement expression) return referencesName(expression.expression(), name);
+        if (statement instanceof ReturnStatement returned) return returned.value().map(value -> referencesName(value, name)).orElse(false);
+        if (statement instanceof IfStatement conditional) return referencesName(conditional.condition(), name)
+                || referencesName(conditional.thenBranch(), name) || conditional.elseBranch().map(child -> referencesName(child, name)).orElse(false);
+        if (statement instanceof WhileStatement loop) return referencesName(loop.condition(), name) || referencesName(loop.body(), name);
+        if (statement instanceof DoWhileStatement loop) return referencesName(loop.condition(), name) || referencesName(loop.body(), name);
+        if (statement instanceof ForStatement loop) return loop.initializer().map(child -> referencesName(child, name)).orElse(false)
+                || loop.condition().map(value -> referencesName(value, name)).orElse(false)
+                || loop.update().map(value -> referencesName(value, name)).orElse(false) || referencesName(loop.body(), name);
+        return false;
+    }
+
+    private boolean referencesName(Expression expression, String name) {
+        if (expression instanceof NameExpression reference) return reference.name().equals(name);
+        if (expression instanceof BinaryExpression binary) return referencesName(binary.left(), name) || referencesName(binary.right(), name);
+        if (expression instanceof AssignmentExpression assignment) return referencesName(assignment.target(), name) || referencesName(assignment.value(), name);
+        if (expression instanceof UnaryExpression unary) return referencesName(unary.operand(), name);
+        if (expression instanceof UpdateExpression update) return update.target().name().equals(name);
+        if (expression instanceof ArrayAccessExpression access) return referencesName(access.array(), name) || referencesName(access.index(), name);
+        if (expression instanceof CallExpression call) return call.arguments().stream().anyMatch(argument -> referencesName(argument, name));
+        return false;
+    }
+
+    private boolean isSyntheticReadBlock(BlockStatement block) {
+        return !block.statements().isEmpty() && block.statements().stream().allMatch(statement ->
+                statement instanceof ExpressionStatement expression
+                        && expression.expression() instanceof AssignmentExpression assignment
+                        && assignment.value() instanceof CallExpression call
+                        && call.callee().startsWith("__codebridge_read_"));
+    }
+
+    private boolean isPrintFollowedByNewline(ExpressionStatement first, Statement second) {
+        if (!(first.expression() instanceof CallExpression print) || !print.callee().equals("System.out.print")
+                || print.arguments().size() != 1 || !(second instanceof ExpressionStatement newlineStatement)
+                || !(newlineStatement.expression() instanceof CallExpression newline)
+                || !newline.callee().equals("System.out.print") || newline.arguments().size() != 1
+                || !(newline.arguments().getFirst() instanceof LiteralExpression literal)) return false;
+        return "\n".equals(literal.value());
+    }
+
+    private boolean hasNonZeroEntryReturn(BlockStatement block) {
+        return block.statements().stream().anyMatch(this::hasNonZeroReturn);
+    }
+
+    private boolean hasNonZeroReturn(Statement statement) {
+        if (statement instanceof ReturnStatement) return !isZeroReturn(statement);
+        if (statement instanceof BlockStatement block) return block.statements().stream().anyMatch(this::hasNonZeroReturn);
+        if (statement instanceof IfStatement conditional) return hasNonZeroReturn(conditional.thenBranch())
+                || conditional.elseBranch().map(this::hasNonZeroReturn).orElse(false);
+        if (statement instanceof WhileStatement loop) return hasNonZeroReturn(loop.body());
+        if (statement instanceof DoWhileStatement loop) return hasNonZeroReturn(loop.body());
+        if (statement instanceof ForStatement loop) return hasNonZeroReturn(loop.body());
+        return false;
+    }
+
+    private boolean canUseLocalScanner(Program program) {
+        FunctionDeclaration main = program.functions().stream().filter(this::isJavaEntryPoint).findFirst().orElse(null);
+        if (main == null || !containsIntegerInput(main.body()) || containsCharInput(program)) return false;
+        return program.functions().stream().filter(function -> function != main)
+                .noneMatch(function -> containsIntegerInput(function.body()));
     }
 
     private boolean isZeroReturn(Statement statement) {
@@ -261,6 +504,14 @@ public final class JavaGenerator implements LanguageGenerator {
         return false;
     }
     private void expression(StringBuilder out, Expression expression) {
+        expression(out, expression, 0, false);
+    }
+
+    private void expression(StringBuilder out, Expression expression, int parentPrecedence, boolean rightChild) {
+        int ownPrecedence = precedence(expression);
+        boolean parenthesize = ownPrecedence < parentPrecedence
+                || (rightChild && ownPrecedence == parentPrecedence && expression instanceof BinaryExpression);
+        if (parenthesize) out.append('(');
         if (expression instanceof LiteralExpression literal) {
             if (literal.value() instanceof String value) out.append(quoteString(value));
             else if (literal.value() instanceof Boolean value) out.append(value);
@@ -268,32 +519,47 @@ public final class JavaGenerator implements LanguageGenerator {
             else { out.append(literal.value()); if (literal.value() instanceof Long) out.append("L"); if (literal.value() instanceof Float) out.append("f"); }
         } else if (expression instanceof NameExpression name) out.append(name.name());
         else if (expression instanceof BinaryExpression binary) {
-            out.append('('); expression(out, binary.left()); out.append(' ').append(binary.operator()).append(' '); expression(out, binary.right()); out.append(')');
+            int precedence = precedence(binary);
+            expression(out, binary.left(), precedence, false);
+            out.append(' ').append(binary.operator()).append(' ');
+            expression(out, binary.right(), precedence, true);
         } else if (expression instanceof ArrayAccessExpression access) {
             expression(out, access.array()); out.append('['); expression(out, access.index()); out.append(']');
         } else if (expression instanceof AssignmentExpression assignment) {
-            out.append('('); expression(out, assignment.target()); out.append(" = ");
-            expression(out, assignment.value()); out.append(')');
+            expression(out, assignment.target(), precedence(assignment), false); out.append(" = ");
+            expression(out, assignment.value(), precedence(assignment), true);
         } else if (expression instanceof UpdateExpression update) {
-            out.append('(');
             if (update.prefix()) out.append(update.operator());
             out.append(update.target().name());
             if (!update.prefix()) out.append(update.operator());
-            out.append(')');
         } else if (expression instanceof UnaryExpression unary) {
-            out.append('(').append(unary.operator()); expression(out, unary.operand()); out.append(')');
+            out.append(unary.operator()); expression(out, unary.operand(), precedence(unary), true);
         } else if (expression instanceof CallExpression call) {
             if (call.callee().startsWith("__codebridge_read_")) {
+                String scanner = localScannerForMain.get() ? "input" : "CODEBRIDGE_INPUT";
                 if (call.callee().equals("__codebridge_read_token_char")) {
-                    out.append("(CODEBRIDGE_INPUT.hasNext() ? CODEBRIDGE_INPUT.next().charAt(0) : ");
-                    expression(out, call.arguments().getFirst()); out.append(')'); return;
+                    if (localScannerForMain.get()) out.append(scanner).append(".next().charAt(0)");
+                    else {
+                        out.append('(').append(scanner).append(".hasNext() ? ").append(scanner).append(".next().charAt(0) : ");
+                        expression(out, call.arguments().getFirst()); out.append(')');
+                    }
+                    return;
                 }                if (call.callee().equals("__codebridge_read_char")) {
                     out.append("codeBridgeReadCharOr("); expression(out, call.arguments().getFirst()); out.append(')'); return;
                 }
-                if (call.callee().equals("__codebridge_read_string")) { out.append("(CODEBRIDGE_INPUT.hasNext() ? CODEBRIDGE_INPUT.next() : \"\")"); return; }
+                if (call.callee().equals("__codebridge_read_string")) {
+                    if (localScannerForMain.get()) out.append(scanner).append(".next()");
+                    else out.append('(').append(scanner).append(".hasNext() ? ").append(scanner).append(".next() : \"\")");
+                    return;
+                }
                 String suffix = switch (call.callee()) { case "__codebridge_read_float" -> "Float"; case "__codebridge_read_double" -> "Double"; default -> "Int"; };
-                out.append("(CODEBRIDGE_INPUT.hasNext").append(suffix).append("() ? CODEBRIDGE_INPUT.next").append(suffix).append("() : ");
-                expression(out, call.arguments().getFirst()); out.append(')'); return;
+                if (localScannerForMain.get()) out.append(scanner).append(".next").append(suffix).append("()");
+                else {
+                    out.append('(').append(scanner).append(".hasNext").append(suffix).append("() ? ")
+                            .append(scanner).append(".next").append(suffix).append("() : ");
+                    expression(out, call.arguments().getFirst()); out.append(')');
+                }
+                return;
             }
             out.append(call.callee()).append('(');
             for (int i = 0; i < call.arguments().size(); i++) {
@@ -302,5 +568,26 @@ public final class JavaGenerator implements LanguageGenerator {
             }
             out.append(')');
         } else throw new UnsupportedOperationException("Unsupported Java expression node: " + expression.getClass().getSimpleName());
+        if (parenthesize) out.append(')');
+    }
+
+    private int precedence(Expression expression) {
+        if (expression instanceof AssignmentExpression) return 1;
+        if (expression instanceof BinaryExpression binary) return switch (binary.operator()) {
+            case "||" -> 2;
+            case "&&" -> 3;
+            case "|" -> 4;
+            case "^" -> 5;
+            case "&" -> 6;
+            case "==", "!=" -> 7;
+            case "<", "<=", ">", ">=" -> 8;
+            case "<<", ">>", ">>>" -> 9;
+            case "+", "-" -> 10;
+            case "*", "/", "%" -> 11;
+            default -> 1;
+        };
+        if (expression instanceof UnaryExpression) return 12;
+        if (expression instanceof UpdateExpression) return 13;
+        return 14;
     }
 }

@@ -231,9 +231,9 @@ class CodeBridgePipelineTest {
         var result = convert(Language.C, Language.JAVA, source);
         assertTrue(result.successful(), () -> result.diagnostics().toString());
         String generated = result.output().orElseThrow();
-        assertTrue(generated.contains("value = (value | 2)"), generated);
-        assertTrue(generated.contains("value = (value << 1)"), generated);
-        assertTrue(generated.contains("value = (value ^ 3)"), generated);
+        assertTrue(generated.contains("value = value | 2;"), generated);
+        assertTrue(generated.contains("value = value << 1;"), generated);
+        assertTrue(generated.contains("value = value ^ 3;"), generated);
         var compilation = new com.tascode.codebridge.validation.CompilerValidationService().validate(Language.JAVA, generated);
         assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
@@ -273,7 +273,7 @@ class CodeBridgePipelineTest {
         var result = convert(Language.C, Language.JAVA, "int values() { return 0x2A + 052; }");
         assertTrue(result.successful(), () -> result.diagnostics().toString());
         String generated = result.output().orElseThrow();
-        assertTrue(generated.contains("return (42 + 42);"), generated);
+        assertTrue(generated.contains("return 42 + 42;"), generated);
         var compilation = new com.tascode.codebridge.validation.CompilerValidationService().validate(Language.JAVA, generated);
         assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
 
@@ -921,7 +921,7 @@ class CodeBridgePipelineTest {
         var result = convert(Language.C, Language.JAVA, source);
         assertTrue(result.successful(), () -> result.diagnostics().toString());
         String generated = result.output().orElseThrow();
-        assertTrue(generated.contains("System.out.println((first + second));"), generated);
+        assertTrue(generated.contains("System.out.println(first + second);"), generated);
         assertFalse(generated.contains("System.out.printf"), generated);
         Path sourceFile = tempDir.resolve("TasCodeGenerated.java");
         Path classes = Files.createDirectory(tempDir.resolve("printf-line-classes"));
@@ -978,8 +978,8 @@ class CodeBridgePipelineTest {
         var result = convert(Language.C, Language.JAVA, source);
         assertTrue(result.successful(), () -> result.diagnostics().toString());
         String generated = result.output().orElseThrow();
-        assertTrue(generated.contains("if ((x < 3))"));
-        assertTrue(generated.contains("while ((x < 3))"));
+        assertTrue(generated.contains("if (x < 3)"));
+        assertTrue(generated.contains("while (x < 3)"));
         assertTrue(generated.contains("System.out.printf(\"ok\")"));
     }
     @Test void logicalAndUnaryOperatorsPreservePrecedenceAcrossTargets() {
@@ -1034,7 +1034,7 @@ class CodeBridgePipelineTest {
             assertTrue(result.successful(), () -> target + ": " + result.diagnostics());
             String generated = result.output().orElseThrow();
             assertTrue(generated.contains("do {"), generated);
-            assertTrue(generated.contains("while ((value < 3));"), generated);
+            assertTrue(generated.contains(target == Language.JAVA ? "while (value < 3);" : "while ((value < 3));"), generated);
         }
     }
     @Test void primitiveArrayDeclarationsAndIndexedWritesTranslateBetweenCLikeAndJava() throws Exception {
@@ -1356,7 +1356,7 @@ class CodeBridgePipelineTest {
     @Test void nonzeroLiteralLoopsCountAsNonCompletingForReturnAnalysis() {
         var whileLoop = convert(Language.C, Language.JAVA, "int run() { while (1) { } }");
         assertTrue(whileLoop.successful(), () -> whileLoop.diagnostics().toString());
-        assertTrue(whileLoop.output().orElseThrow().contains("while ((1 != 0))"));
+        assertTrue(whileLoop.output().orElseThrow().contains("while (1 != 0)"));
 
         var doLoop = convert(Language.C, Language.JAVA, "int run() { do { } while (1); }");
         assertTrue(doLoop.successful(), () -> doLoop.diagnostics().toString());
@@ -1416,8 +1416,8 @@ class CodeBridgePipelineTest {
         var result = convert(Language.C, Language.JAVA, source);
         assertTrue(result.successful(), () -> result.diagnostics().toString());
         String generated = result.output().orElseThrow();
-        assertTrue(generated.contains("while ((value != 0))"), generated);
-        assertTrue(generated.contains("(index != 0)"), generated);
+        assertTrue(generated.contains("while (value != 0)"), generated);
+        assertTrue(generated.contains("index != 0"), generated);
         Path sourceFile = tempDir.resolve("TasCodeGenerated.java");
         Path classes = Files.createDirectory(tempDir.resolve("loop-condition-classes"));
         Files.writeString(sourceFile, generated);
@@ -1589,7 +1589,7 @@ class CodeBridgePipelineTest {
         var result = convert(Language.C, Language.JAVA, source);
         assertTrue(result.successful(), () -> result.diagnostics().toString());
         String generated = result.output().orElseThrow();
-        assertTrue(generated.contains("new java.util.Scanner(System.in)"), generated);
+        assertTrue(generated.contains("new Scanner(System.in).useLocale(java.util.Locale.ROOT)"), generated);
         assertTrue(generated.contains("(CODEBRIDGE_INPUT.hasNextInt() ? CODEBRIDGE_INPUT.nextInt() : value)"), generated);
         Path sourceFile = tempDir.resolve("TasCodeGenerated.java");
         Path classes = Files.createDirectory(tempDir.resolve("scanf-classes"));
@@ -1848,7 +1848,7 @@ class CodeBridgePipelineTest {
         var java = convert(Language.CPP, Language.JAVA, input);
         assertTrue(java.successful(), () -> java.diagnostics().toString());
         String generated = java.output().orElseThrow();
-          assertTrue(generated.contains("System.out.println((\"value=\" + value))"), generated);
+          assertTrue(generated.contains("System.out.println(\"value=\" + value);"), generated);
           assertFalse(generated.contains("System.out.print("), generated);
         Path sourceFile = tempDir.resolve("TasCodeGenerated.java");
         Path classes = Files.createDirectory(tempDir.resolve("cout-classes"));
@@ -1876,15 +1876,45 @@ class CodeBridgePipelineTest {
                         "int main() { int first, second; std::string word; char letter; std::cin >> first; cin >> second >> word >> letter; cout << first + second << word << letter << endl; return 0; }"));
         assertTrue(inputChain.successful(), () -> inputChain.diagnostics().toString());
         String inputJava = inputChain.output().orElseThrow();
-        assertTrue(inputJava.contains("CODEBRIDGE_INPUT.nextInt()"), inputJava);
-        assertTrue(inputJava.contains("CODEBRIDGE_INPUT.next()"), inputJava);
-        assertTrue(inputJava.contains("CODEBRIDGE_INPUT.next().charAt(0)"), inputJava);
+        assertTrue(inputJava.contains("import java.util.Scanner;"), inputJava);
+        assertTrue(inputJava.contains("Scanner input = new Scanner(System.in);"), inputJava);
+        assertTrue(inputJava.contains("input.nextInt()"), inputJava);
+        assertTrue(inputJava.contains("input.next()"), inputJava);
+        assertTrue(inputJava.contains("input.next().charAt(0)"), inputJava);
+        assertFalse(inputJava.contains("CODEBRIDGE_INPUT"), inputJava);
         assertTrue(inputJava.contains("System.out.println()"), inputJava);
         Path inputSource = tempDir.resolve("TasCodeGenerated.java");
         Path inputClasses = Files.createDirectory(tempDir.resolve("cin-classes"));
         Files.writeString(inputSource, inputJava);
         assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, "-d", inputClasses.toString(), inputSource.toString()), inputJava);
     }
+
+    @Test void cppIntegerLoopGeneratesConciseJavaScannerAndConditions() throws Exception {
+        String source = "#include <iostream>\nusing namespace std;\nint main() { "
+                + "int k=0, l=0, m=0, n=0, d=0; cin >> k >> l >> m >> n >> d; int count=0; "
+                + "for (int i=1; i<=d; i++) { if (i%k != 0) { if (i%l != 0) { "
+                + "if (i%m != 0) { if (i%n == 0 && n <= d) count++; } "
+                + "else if (d >= m) count++; } else if (d >= l) count++; } "
+                + "else if (d >= k) count++; } cout << count << endl; return 0; }";
+        var result = convert(Language.CPP, Language.JAVA, source);
+        assertTrue(result.successful(), () -> result.diagnostics().toString());
+        String generated = result.output().orElseThrow();
+        assertTrue(generated.contains("import java.util.Scanner;"), generated);
+        assertTrue(generated.contains("Scanner input = new Scanner(System.in);"), generated);
+        assertTrue(generated.contains("int k = input.nextInt();"), generated);
+        assertTrue(generated.contains("int d = input.nextInt();"), generated);
+        assertTrue(generated.contains("for (int i = 1; i <= d; i++)"), generated);
+        assertTrue(generated.contains("if (i % k != 0)"), generated);
+        assertTrue(generated.contains("System.out.println(count);"), generated);
+        assertTrue(generated.contains("input.close();"), generated);
+        assertFalse(generated.contains("CODEBRIDGE_INPUT"), generated);
+        Path javaFile = tempDir.resolve("TasCodeGenerated.java");
+        Path classes = Files.createDirectory(tempDir.resolve("cpp-loop-java-classes"));
+        Files.writeString(javaFile, generated);
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "-d", classes.toString(), javaFile.toString()), generated);
+    }
+
     @Test void javaPrintCallsConvertToNativeOutputAndRejectUnsupportedTypes() {
         var javaToC = convert(Language.JAVA, Language.C,
                 "class Printer { static void show(int count, char letter) { System.out.print(\"ready\"); System.out.print(count); System.out.println(count); System.out.print(letter); System.out.println(); } }");

@@ -51,6 +51,12 @@ Meaningful changes are recorded here. This project has not yet adopted tagged re
 - Verification: full `.\mvnw.cmd -o test` passed across all modules with 187 tests, 0 failures, 0 errors, and 5 Docker-dependent skips.
 - Verification: targeted HTTP security tests passed (5 tests), validation tests passed (13 tests), and full `.\mvnw.cmd -o test` passed across all modules with 185 tests, 0 failures, 0 errors, and 5 Docker-dependent skips.
 
+## 2026-12-14 — Unreleased
+
+- Java code generation now emits concise entry-point input with a local `Scanner`, direct reads, compact precedence-safe expressions and conditions, merged declaration/read statements, and `println` for newline output. Helper-method input retains defensive checks when required by the existing semantics.
+- Added a nested-loop Java generation regression test and updated generated Java golden expectations for redundant-parenthesis removal.
+- Focused Java-generation tests passed (5 tests). Full offline Maven suite passed with 183 tests, 0 failures, 0 errors, and 7 Docker-dependent skips.
+
 ## 2026-11-02 — Unreleased
 
 - Added `ROADMAP.md` with completed phases, current limitations, production risks, and next priorities.

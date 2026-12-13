@@ -259,6 +259,8 @@ Useful focused commands:
 
 Tests cover positive conversions, negative diagnostics, golden examples for all six directions, parser/IR behavior, round trips, edge cases such as recursion and nested control flow, compiler validation, and Docker-based output comparison. Docker-dependent tests are skipped when Docker or required images are unavailable. A parser/generator test is not proof of behavior equivalence; use the opt-in Docker comparison for supported runnable examples. Never execute arbitrary submitted programs directly on the web server.
 
+Java output favors ordinary beginner-friendly syntax. For supported entry-point programs, generated code uses a local `Scanner`, direct `nextInt()`/`nextLong()` reads, compact expressions and conditions, and `println` for newline output. Defensive `hasNext...` fallbacks remain for helper methods where CodeBridge cannot safely assume the input is present. Formatting simplification only removes parentheses when operator precedence preserves the same expression grouping.
+
 ## Known limitations
 
 - The default C and C++ converters use a restricted hand-written grammar, not full compiler frontends. Clang is an optional analyze/preflight path, and `clangLowering` currently translates only a limited scalar free-function subset. It does not yet represent pointers, aggregates, global state, classes, exceptions, templates, or all AST constructs in the shared IR.

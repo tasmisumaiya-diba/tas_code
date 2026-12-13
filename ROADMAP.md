@@ -55,6 +55,8 @@ Status is based on the repository implementation and test suite, not on planned 
 
 ## Latest verification
 
+Java generator readability pass (2026-12-14): concise local `Scanner` input, direct reads for supported `main` programs, simpler precedence-safe expressions/conditions, merged input declarations, and `println` output. The targeted Java-generation tests passed (5 tests). Full offline Maven suite passed: 183 tests, 0 failures, 0 errors, 7 Docker-dependent skips. Updated Java golden outputs match precedence-safe removal of redundant arithmetic parentheses.
+
 Java-to-C++ basic input/output verification (2026-11-04): the complete `CodeBridgePipelineTest` class passed with 144 tests, 0 failures, 0 errors, and 7 Docker-dependent skips; targeted follow-up tests for long Scanner width diagnostics and primitive boolean literal output also passed. `codebridge-web` packaging passed.
 
 Full verification (2026-11-03): the offline Maven integration-test reactor completed with **BUILD SUCCESS**, 177 tests, 0 failures, 0 errors, and 7 Docker-dependent skips. This run covered API/security workflows, conversion, compiler checks, and sandbox-service tests. `codebridge-web` packaging also passed. The Java Scanner-to-C/C++ runtime-equivalence test is present but skipped because the required `gcc:14` sandbox image is unavailable in this environment; owner-host Docker verification is recorded below.

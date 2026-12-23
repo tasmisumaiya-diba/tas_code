@@ -62,7 +62,7 @@ public final class JavaParser implements LanguageParser {
         if (!stackObjects.isEmpty()) source = normalizeSimpleObjectDeclarations(source, className);
         if (!stackObjects.isEmpty()) {
             String objectNames = stackObjects.stream().map(Pattern::quote).collect(java.util.stream.Collectors.joining("|", "(?:", ")"));
-            Matcher alias = Pattern.compile("\\b" + Pattern.quote(className) + "\\s+[A-Za-z_$][\\w$]*\\s*=").matcher(maskCommentsAndLiterals(source));
+            Matcher alias = Pattern.compile("\\b" + Pattern.quote(className) + "\\s+[A-Za-z_$][\\w$]*\\s*=(?!\\s*" + Pattern.quote(className) + "\\s*\\()").matcher(maskCommentsAndLiterals(source));
             Matcher reassignment = Pattern.compile("\\b" + objectNames + "\\s*=\\s*(?:" + objectNames + ")\\b").matcher(maskCommentsAndLiterals(source));
             if (alias.find() || reassignment.find()) return new ParseResult(null, List.of(Diagnostic.at(Severity.ERROR,
                     "CB-JAVA-OBJECT-ALIAS-UNSUPPORTED", "Java object variables are references; copying or reassigning them would change alias behavior in C++. Use separately constructed local objects.",
@@ -173,7 +173,7 @@ public final class JavaParser implements LanguageParser {
         String scannerAlternation = scannerNames.stream().map(Pattern::quote)
                 .collect(java.util.stream.Collectors.joining("|", "(?:", ")"));
         Pattern inputReadPattern = Pattern.compile("\\b(?:" + scannerAlternation.substring(3, scannerAlternation.length() - 1)
-                + ")\\s*\\.\\s*(?:nextInt|nextLong|nextFloat|nextDouble|next|nextLine)\\s*\\(");
+                + ")\\s*\\.\\s*(?:nextByte|nextShort|nextInt|nextLong|nextFloat|nextDouble|next|nextLine)\\s*\\(");
         Matcher inputReads = inputReadPattern.matcher(maskCommentsAndLiterals(scannerImportFree));
         List<Integer> inputReadOffsets = new java.util.ArrayList<>();
         while (inputReads.find()) inputReadOffsets.add(inputReads.start());
@@ -188,15 +188,15 @@ public final class JavaParser implements LanguageParser {
             }
         }
         String rewritten = applyTextEdits(scannerImportFree, declarationEdits);
-        Pattern primitiveRead = Pattern.compile("\\b(int|long|float|double|String)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*"
-                + scannerAlternation + "\\s*\\.\\s*next(Int|Long|Float|Double|Line|)?\\s*\\(\\s*\\)\\s*;");
+        Pattern primitiveRead = Pattern.compile("\\b(byte|short|int|long|float|double|String)\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*"
+                + scannerAlternation + "\\s*\\.\\s*next(Byte|Short|Int|Long|Float|Double|Line|)?\\s*\\(\\s*\\)\\s*;");
         Matcher readMatcher = primitiveRead.matcher(maskCommentsAndLiterals(rewritten));
         List<TextEdit> readEdits = new java.util.ArrayList<>();
         int readCount = 0;
         while (readMatcher.find()) {
             readCount++;
             String type = readMatcher.group(1), name = readMatcher.group(2), method = readMatcher.group(3);
-            String methodType = method == null || method.isEmpty() || method.equals("Line") ? "String" : switch (method) { case "Int" -> "int"; case "Long" -> "long"; case "Float" -> "float"; default -> "double"; };
+            String methodType = method == null || method.isEmpty() || method.equals("Line") ? "String" : switch (method) { case "Byte" -> "byte"; case "Short" -> "short"; case "Int" -> "int"; case "Long" -> "long"; case "Float" -> "float"; default -> "double"; };
             if (!type.equals(methodType))
                 return scannerFailure(source, "CB-JAVA-SCANNER-UNSUPPORTED",
                         "Scanner read methods must match the declared String or numeric local type.", readMatcher.start());
@@ -230,11 +230,15 @@ public final class JavaParser implements LanguageParser {
     private String normalizeSimpleObjectDeclarations(String source, String className) {
         Pattern declaration = Pattern.compile("\\b" + Pattern.quote(className)
                 + "\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*new\\s+" + Pattern.quote(className)
-                + "\\s*\\(\\s*\\)\\s*;");
+                + "\\s*\\(([^()]*)\\)\\s*;");
         Matcher matcher = declaration.matcher(maskCommentsAndLiterals(source));
         char[] rewritten = source.toCharArray();
         while (matcher.find()) {
-            String replacement = className + " " + matcher.group(1) + ";";
+            String arguments = matcher.group(2).strip();
+            if (!arguments.isEmpty() && !arguments.matches("[A-Za-z_$0-9.,\\s+-]+")) continue;
+            if (arguments.contains("++") || arguments.contains("--")) continue;
+            String replacement = className + " " + matcher.group(1)
+                    + (arguments.isEmpty() ? ";" : " = " + className + "(" + arguments + ");");
             int offset = matcher.start();
             for (int i = matcher.start(); i < matcher.end(); i++)
                 if (rewritten[i] != '\n' && rewritten[i] != '\r') rewritten[i] = ' ';
@@ -280,7 +284,7 @@ public final class JavaParser implements LanguageParser {
     private java.util.Set<String> simpleObjectNames(String source, String className) {
         Pattern declaration = Pattern.compile("\\b" + Pattern.quote(className)
                 + "\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*new\\s+" + Pattern.quote(className)
-                + "\\s*\\(\\s*\\)\\s*;");
+                + "\\s*\\([^()]*\\)\\s*;");
         Matcher matcher = declaration.matcher(maskCommentsAndLiterals(source));
         java.util.Set<String> names = new java.util.LinkedHashSet<>();
         while (matcher.find()) names.add(matcher.group(1));
@@ -325,18 +329,18 @@ public final class JavaParser implements LanguageParser {
                         && !member.modifiers().contains("protected")) return new FieldExtraction(source, List.of(), List.of(), List.of(), List.of(Diagnostic.at(
                         Severity.ERROR, "CB-JAVA-ACCESS-UNSUPPORTED",
                         "Package-private constructors have no direct C++ access equivalent; declare the constructor public, protected, or private.", member.sourceSpan())));
-                if (!member.parameterTypes().isEmpty() || !member.hasBody()) return new FieldExtraction(source, List.of(), List.of(), List.of(), List.of(Diagnostic.at(
+                if (!member.hasBody()) return new FieldExtraction(source, List.of(), List.of(), List.of(), List.of(Diagnostic.at(
                         Severity.ERROR, "CB-JAVA-CONSTRUCTOR-UNSUPPORTED",
-                        "Only explicit no-argument constructors with an empty body are currently supported.", member.sourceSpan())));
+                        "Constructor body is required.", member.sourceSpan())));
                 String constructorSource = sourceSlice(source, member.sourceSpan());
-                int openBody = constructorSource.indexOf('{');
-                int closeBody = constructorSource.lastIndexOf('}');
-                if (openBody < 0 || closeBody <= openBody || !isTrivia(constructorSource.substring(openBody + 1, closeBody)))
+                com.tascode.codebridge.ir.ConstructorDeclaration constructor;
+                try { constructor = lowerConstructor(constructorSource, member, model.types().getFirst()); }
+                catch (IllegalArgumentException unsupported) {
                     return new FieldExtraction(source, List.of(), List.of(), List.of(), List.of(Diagnostic.at(
                             Severity.ERROR, "CB-JAVA-CONSTRUCTOR-UNSUPPORTED",
-                            "Constructor bodies with initialization logic are not yet supported; keep the constructor body empty.", member.sourceSpan())));
-                constructors.add(new com.tascode.codebridge.ir.ConstructorDeclaration(1, member.sourceSpan(), model.types().getFirst().name(),
-                        List.of(), List.of(), member.modifiers(), new com.tascode.codebridge.ir.BlockStatement(1, member.sourceSpan(), List.of())));
+                            unsupported.getMessage(), member.sourceSpan())));
+                }
+                constructors.add(constructor);
                 int start = offsetAt(source, member.sourceSpan().startLine(), member.sourceSpan().startColumn());
                 int end = Math.min(source.length(), offsetAt(source, member.sourceSpan().endLine(), member.sourceSpan().endColumn()) + 1);
                 for (int i = start; i < end; i++) if (rewritten[i] != '\n' && rewritten[i] != '\r') rewritten[i] = ' ';
@@ -395,6 +399,56 @@ public final class JavaParser implements LanguageParser {
                     List.of(), instanceFields, constructors, List.of(), List.of()));
         }
         return new FieldExtraction(new String(rewritten), globals, classes, instanceMethods, List.of());
+    }
+
+    private com.tascode.codebridge.ir.ConstructorDeclaration lowerConstructor(
+            String source, JavaFrontendModel.MemberModel member, JavaFrontendModel.TypeModel type) {
+        int open = source.indexOf('('), close = source.indexOf(')', open + 1);
+        int bodyStart = source.indexOf('{', close + 1), bodyEnd = source.lastIndexOf('}');
+        if (open < 0 || close < 0 || bodyStart < close || bodyEnd < bodyStart
+                || !source.substring(close + 1, bodyStart).isBlank() || !member.thrownTypes().isEmpty())
+            throw new IllegalArgumentException("Constructor delegation and throws clauses are unsupported.");
+        String header = source.substring(open + 1, close).strip();
+        String[] declarations = header.isEmpty() ? new String[0] : header.split(",");
+        if (declarations.length != member.parameterTypes().size())
+            throw new IllegalArgumentException("Only primitive constructor parameters are supported.");
+        List<com.tascode.codebridge.ir.Parameter> parameters = new java.util.ArrayList<>();
+        java.util.Map<String, String> parameterTypes = new java.util.HashMap<>();
+        for (int i = 0; i < declarations.length; i++) {
+            var parameterType = member.parameterTypes().get(i);
+            if (!supportedInstanceValueType(parameterType) || parameterType.name().equals("void"))
+                throw new IllegalArgumentException("Only primitive constructor parameters are supported.");
+            Matcher name = Pattern.compile("([A-Za-z_$][\\w$]*)\\s*$").matcher(declarations[i]);
+            if (!name.find()) throw new IllegalArgumentException("Cannot resolve constructor parameter name.");
+            String normalized = parameterType.name().equals("boolean") ? "bool" : parameterType.name();
+            parameters.add(new com.tascode.codebridge.ir.Parameter(1, member.sourceSpan(), normalized, name.group(1)));
+            parameterTypes.put(name.group(1), normalized);
+        }
+        String body = maskCommentsAndLiterals(source.substring(bodyStart + 1, bodyEnd)).strip();
+        List<com.tascode.codebridge.ir.Statement> statements = new java.util.ArrayList<>();
+        if (!body.isEmpty()) {
+            String[] assignments = body.split(";", -1);
+            if (!assignments[assignments.length - 1].isBlank())
+                throw new IllegalArgumentException("Constructor assignments must end with semicolons.");
+            for (int i = 0; i < assignments.length - 1; i++) {
+                Matcher assignment = Pattern.compile("\\s*this\\s*\\.\\s*([A-Za-z_$][\\w$]*)\\s*=\\s*([A-Za-z_$][\\w$]*)\\s*").matcher(assignments[i]);
+                if (!assignment.matches()) throw new IllegalArgumentException("Only this.field = parameter assignments are supported in constructors.");
+                String fieldName = assignment.group(1), parameter = assignment.group(2);
+                var field = type.members().stream().filter(m -> m.kind().equals("FIELD") && m.name().equals(fieldName)
+                        && !m.modifiers().contains("static") && !m.modifiers().contains("final")).findFirst();
+                String fieldType = field.flatMap(JavaFrontendModel.MemberModel::type)
+                        .map(t -> t.name().equals("boolean") ? "bool" : t.name()).orElse("");
+                if (fieldType.isEmpty() || !fieldType.equals(parameterTypes.get(parameter)))
+                    throw new IllegalArgumentException("Constructor assignments require a mutable primitive field and a matching parameter.");
+                var span = member.sourceSpan();
+                statements.add(new com.tascode.codebridge.ir.ExpressionStatement(1, span,
+                        new com.tascode.codebridge.ir.AssignmentExpression(1, span,
+                                new com.tascode.codebridge.ir.NameExpression(1, span, fieldName),
+                                new com.tascode.codebridge.ir.NameExpression(1, span, parameter))));
+            }
+        }
+        return new com.tascode.codebridge.ir.ConstructorDeclaration(1, member.sourceSpan(), type.name(),
+                parameters, List.of(), member.modifiers(), new com.tascode.codebridge.ir.BlockStatement(1, member.sourceSpan(), statements));
     }
 
     private LoweredJavaProgram attachInstanceMethods(com.tascode.codebridge.ir.Program program,

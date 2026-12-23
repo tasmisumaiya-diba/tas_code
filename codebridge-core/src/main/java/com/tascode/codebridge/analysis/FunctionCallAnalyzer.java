@@ -26,6 +26,14 @@ public final class FunctionCallAnalyzer {
                 functions.put(ordinal == 1 ? lowered.name() : lowered.name() + "#codebridge-overload-" + ordinal, lowered);
             });
         }
+        if (sourceLanguage == Language.JAVA) for (ClassDeclaration type : program.classes()) {
+            for (ConstructorDeclaration constructor : type.constructors()) {
+                FunctionDeclaration signature = new FunctionDeclaration(constructor.irVersion(), constructor.sourceSpan(),
+                        type.name(), type.name(), constructor.parameters(), constructor.body());
+                int ordinal = overloadOrdinals.merge(type.name(), 1, Integer::sum);
+                functions.put(ordinal == 1 ? type.name() : type.name() + "#codebridge-overload-" + ordinal, signature);
+            }
+        }
         List<Diagnostic> diagnostics = new ArrayList<>();
         for (FunctionDeclaration function : program.functions()) {
             Map<String, String> locals = new HashMap<>();
@@ -252,8 +260,10 @@ public final class FunctionCallAnalyzer {
             }
             if (((source == Language.JAVA && (target == Language.C || target == Language.CPP))
                     || (source == Language.CPP && target == Language.C))
-                    && Set.of("__codebridge_read_int", "__codebridge_read_long", "__codebridge_read_float", "__codebridge_read_double", "__codebridge_read_char", "__codebridge_read_string", "__codebridge_read_line").contains(call.callee())) {
+                    && Set.of("__codebridge_read_byte", "__codebridge_read_short", "__codebridge_read_int", "__codebridge_read_long", "__codebridge_read_float", "__codebridge_read_double", "__codebridge_read_char", "__codebridge_read_string", "__codebridge_read_line").contains(call.callee())) {
                 String readType = switch (call.callee()) {
+                    case "__codebridge_read_byte" -> "byte";
+                    case "__codebridge_read_short" -> "short";
                     case "__codebridge_read_long" -> "long";
                     case "__codebridge_read_float" -> "float";
                     case "__codebridge_read_double" -> "double";
@@ -266,9 +276,8 @@ public final class FunctionCallAnalyzer {
                 } else if (!normalize(locals.getOrDefault(targetName.name(), "unknown")).equals(readType)) {
                     errorAt("CB-JAVA-SCANNER-LOWERING", "The Scanner numeric read must match its target " + readType + " type.",
                             targetName.sourceSpan(), diagnostics);
-                } else if (source == Language.JAVA && target == Language.C && readType.equals("long")) {
-                    errorAt("CB-JAVA-SCANNER-UNSUPPORTED", "Java long input is not mapped to C because C long width varies by platform.",
-                            targetName.sourceSpan(), diagnostics);
+                } else if (source == Language.JAVA && target == Language.C && readType.equals("byte")) {
+                    errorAt("CB-JAVA-SCANNER-UNSUPPORTED", "Java byte input is outside the current C target subset.", targetName.sourceSpan(), diagnostics);
                 } else if (source == Language.JAVA && target == Language.C && readType.equals("string")) {
                     errorAt("CB-JAVA-SCANNER-UNSUPPORTED", "Java String token input requires std::string and is available only for C++.",
                             targetName.sourceSpan(), diagnostics);
@@ -485,6 +494,21 @@ public final class FunctionCallAnalyzer {
 
     private void checkOutputCall(CallExpression call, Language source, Language target, Map<String, String> locals,
                                  Map<String, FunctionDeclaration> functions, List<Diagnostic> diagnostics) {
+        if (source == Language.JAVA && target != Language.JAVA && call.callee().equals("System.out.printf")) {
+            if (call.arguments().isEmpty() || !(call.arguments().getFirst() instanceof LiteralExpression literal)
+                    || !(literal.value() instanceof String format)) {
+                error("CB-JAVA-FORMAT-LITERAL", "Formatted output requires a literal format string.", call, diagnostics);
+                return;
+            }
+            List<String> types = call.arguments().stream().skip(1).map(arg -> typeOf(arg, locals, functions)).toList();
+            try { JavaPrintfFormat.toNative(format, types); }
+            catch (IllegalArgumentException invalid) { error("CB-IO-FORMAT-UNSUPPORTED", invalid.getMessage(), call, diagnostics); }
+            if (call.arguments().size() > 2 && call.arguments().stream().skip(1).anyMatch(this::hasExpressionSideEffects))
+                error("CB-JAVA-FORMAT-EVALUATION-ORDER", "Multiple formatted arguments with side effects cannot preserve Java evaluation order in native printf.", call, diagnostics);
+            if (format.contains("%f") || format.matches("(?s).*%\\.[0-9]+f.*"))
+                diagnostics.add(Diagnostic.at(Severity.WARNING, "CB-JAVA-NATIVE-FORMAT-LOCALE", "Floating formatting depends on the native locale and rounding behavior.", call.sourceSpan()));
+            return;
+        }
                 if (call.callee().equals("scanf") || call.callee().equals("__codebridge_cout")) return;
         if (call.callee().equals("System.out.print")) {
             if (call.arguments().size() != 1) {
@@ -497,7 +521,7 @@ public final class FunctionCallAnalyzer {
                     return;
                 }                Set<String> supportedTypes = target == Language.CPP
                         ? Set.of("string", "byte", "int", "short", "char", "long", "float", "double", "bool")
-                        : Set.of("string", "byte", "int", "short", "char");
+                        : Set.of("string", "byte", "int", "short", "char", "long");
                 boolean supported = supportedTypes.contains(actual);
                 if (!supported) errorAt("CB-IO-OUTPUT-TYPE",
                         "Java print supports strings, primitive numbers, booleans, and characters.",
@@ -517,7 +541,7 @@ public final class FunctionCallAnalyzer {
                     return;
                 }                Set<String> supportedTypes = target == Language.CPP
                         ? Set.of("string", "byte", "int", "short", "char", "long", "float", "double", "bool")
-                        : Set.of("string", "byte", "int", "short", "char");
+                        : Set.of("string", "byte", "int", "short", "char", "long");
                 if (!supportedTypes.contains(actual)) {
                     errorAt("CB-IO-OUTPUT-TYPE", "Cross-language println conversion supports strings, primitive numbers, booleans, and characters.",
                             call.arguments().getFirst().sourceSpan(), diagnostics);

@@ -585,7 +585,7 @@ class CodeBridgePipelineTest {
         compileCpp(generated);
     }
     @Test void javaConstructorsNestedClassesAndInstanceInitializersHaveExplicitDiagnostics() {
-        var constructor = convert(Language.JAVA, Language.CPP, "public class Counter { public Counter(int start) { } }");
+        var constructor = convert(Language.JAVA, Language.CPP, "public class Counter { public int value; public Counter(int start) { this.value = start + 1; } }");
         assertEquals("CB-JAVA-CONSTRUCTOR-UNSUPPORTED", constructor.diagnostics().getFirst().code());
         assertTrue(constructor.diagnostics().getFirst().location().isPresent());
 
@@ -1862,12 +1862,12 @@ class CodeBridgePipelineTest {
         assertTrue(result.diagnostics().getFirst().location().isPresent());
     }
 
-    @Test void javaScannerLongInputIsRejectedForCButSupportedForCpp() {
+    @Test void javaScannerLongInputUsesLongLongInCAndCpp() {
         String source = "import java.util.Scanner; class Main { static long read() { "
                 + "Scanner sc = new Scanner(System.in); long value = sc.nextLong(); sc.close(); return value; } }";
         var c = convert(Language.JAVA, Language.C, source);
-        assertFalse(c.successful());
-        assertTrue(c.diagnostics().stream().anyMatch(d -> d.code().equals("CB-JAVA-SCANNER-UNSUPPORTED")), c.diagnostics().toString());
+        assertTrue(c.successful(), c.diagnostics().toString());
+        assertTrue(c.output().orElseThrow().contains("scanf(\"%lld\", &value)"), c.output().orElseThrow());
         var cpp = convert(Language.JAVA, Language.CPP, source);
         assertTrue(cpp.successful(), () -> cpp.diagnostics().toString());
         assertTrue(cpp.output().orElseThrow().contains("cin >> value;"), cpp.output().orElseThrow());

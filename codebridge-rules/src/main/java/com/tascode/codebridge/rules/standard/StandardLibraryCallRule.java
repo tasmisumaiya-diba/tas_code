@@ -309,6 +309,13 @@ public final class StandardLibraryCallRule implements ConversionRule {
         String callee = mappings.getOrDefault(new MappingKey(context.from(), context.to(), call.callee()), call.callee());
         boolean javaToC = context.from() == Language.JAVA && context.to() == Language.C;
         boolean javaToCpp = context.from() == Language.JAVA && context.to() == Language.CPP;
+        if ((javaToC || javaToCpp) && call.callee().equals("System.out.printf")) {
+            String format = (String) ((LiteralExpression) call.arguments().getFirst()).value();
+            List<String> types = call.arguments().stream().skip(1).map(arg -> typeOf(arg, locals)).toList();
+            String nativeFormat = com.tascode.codebridge.analysis.JavaPrintfFormat.toNative(format, types);
+            arguments.set(0, new LiteralExpression(call.irVersion(), call.sourceSpan(), nativeFormat));
+            return new CallExpression(call.irVersion(), call.sourceSpan(), "printf", arguments);
+        }
         if ((javaToC || javaToCpp) && (call.callee().equals("System.out.print") || call.callee().equals("System.out.println"))) {
             boolean println = call.callee().equals("System.out.println");
             if (arguments.isEmpty() && println) {
@@ -330,7 +337,8 @@ public final class StandardLibraryCallRule implements ConversionRule {
                 return new CallExpression(call.irVersion(), call.sourceSpan(), "printf", List.of(format, arguments.getFirst()));
             }
             String conversion = switch (valueType) {
-                case "int", "short" -> "%d";
+                case "byte", "int", "short" -> "%d";
+                case "long" -> "%lld";
                 case "char" -> "%c";
                 default -> throw new IllegalStateException("Unsupported Java print type reached rewrite: " + valueType);
             };
@@ -353,6 +361,10 @@ public final class StandardLibraryCallRule implements ConversionRule {
         if (expression instanceof LiteralExpression literal) {
             if (literal.value() instanceof String) return "string";
             if (literal.value() instanceof Character) return "char";
+            if (literal.value() instanceof Boolean) return "bool";
+            if (literal.value() instanceof Long) return "long";
+            if (literal.value() instanceof Float) return "float";
+            if (literal.value() instanceof Double) return "double";
             if (literal.value() instanceof Byte || literal.value() instanceof Short) return "short";
             if (literal.value() instanceof Number) return "int";
         }

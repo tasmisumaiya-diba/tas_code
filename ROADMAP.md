@@ -31,7 +31,7 @@ Status is based on the repository implementation and test suite, not on planned 
 ## Remaining work
 
 1. Extend the shared IR and Clang lowering with typed casts/conversions, arrays, global state, records/enums, and source-level constructs. Restricted implementations are in place; live Clang parity and broader source-level semantics remain. See the verification note below.
-2. Decide and document which default C/C++ parser cases should migrate to Clang lowering; retain the existing parser path until parity for its supported subset is demonstrated.
+2. Migration decision recorded in `docs/clang-migration.md`. Representative scalar, control-flow, recursion and fixed-array cases pass live parity checks in all four native-source directions. Keep the default parser until broader regression coverage is demonstrated.
 3. Expand Java semantic lowering and object/runtime modeling in small feature families. Prioritize only semantics that can be preserved and tested.
 4. Increase per-direction compile and Docker behavior tests for supported array, I/O, recursion, and control-flow patterns; run Docker-backed checks in an environment with the required images.
 5. Continue frontend/API integration tests for browser-executed behavior beyond the validation-warning, comparison-failure, and malformed-request cases now covered.

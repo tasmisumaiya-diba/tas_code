@@ -63,9 +63,32 @@ class JavaNativeEnhancementsTest {
         assertFalse(format.successful());
         assertTrue(format.diagnostics().stream().anyMatch(d -> d.code().equals("CB-IO-FORMAT-UNSUPPORTED")));
         var constructor = CodeBridge.createPipeline().convert(Language.JAVA, Language.CPP,
-                "public class Point { public int x; public Point(int x) { this.x = x + 1; } }");
+                "public class Point { public int x; public Point(int x) { this.x = Math.abs(x); } }");
         assertFalse(constructor.successful());
         assertTrue(constructor.diagnostics().stream().anyMatch(d -> d.code().equals("CB-JAVA-CONSTRUCTOR-UNSUPPORTED")));
+    }
+
+    @Test void integerConstructorExpressionsToCpp() {
+        String source = """
+                public class Point {
+                    public int x;
+                    public int y;
+                    public Point(int x, int y) {
+                        this.x = x + 1;
+                        this.y = (x - y) * 2;
+                    }
+                    public static void main(String[] args) {
+                        Point p = new Point(4, 2);
+                        System.out.println(p.x);
+                        System.out.println(p.y);
+                    }
+                }
+                """;
+        var result = CodeBridge.createPipeline().convert(Language.JAVA, Language.CPP, source);
+        assertTrue(result.successful(), result.diagnostics().toString());
+        String output = result.output().orElseThrow();
+        assertCompiles(Language.CPP, output);
+        compareWhenAvailable(source, Language.CPP, output, "");
     }
 
     private void assertCompiles(Language language, String source) {

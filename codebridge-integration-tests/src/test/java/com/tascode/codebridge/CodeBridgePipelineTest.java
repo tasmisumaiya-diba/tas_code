@@ -585,7 +585,7 @@ class CodeBridgePipelineTest {
         compileCpp(generated);
     }
     @Test void javaConstructorsNestedClassesAndInstanceInitializersHaveExplicitDiagnostics() {
-        var constructor = convert(Language.JAVA, Language.CPP, "public class Counter { public int value; public Counter(int start) { this.value = start + 1; } }");
+        var constructor = convert(Language.JAVA, Language.CPP, "public class Counter { public int value; public Counter(int start) { this.value = Math.abs(start); } }");
         assertEquals("CB-JAVA-CONSTRUCTOR-UNSUPPORTED", constructor.diagnostics().getFirst().code());
         assertTrue(constructor.diagnostics().getFirst().location().isPresent());
 

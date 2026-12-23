@@ -431,24 +431,58 @@ public final class JavaParser implements LanguageParser {
             if (!assignments[assignments.length - 1].isBlank())
                 throw new IllegalArgumentException("Constructor assignments must end with semicolons.");
             for (int i = 0; i < assignments.length - 1; i++) {
-                Matcher assignment = Pattern.compile("\\s*this\\s*\\.\\s*([A-Za-z_$][\\w$]*)\\s*=\\s*([A-Za-z_$][\\w$]*)\\s*").matcher(assignments[i]);
-                if (!assignment.matches()) throw new IllegalArgumentException("Only this.field = parameter assignments are supported in constructors.");
-                String fieldName = assignment.group(1), parameter = assignment.group(2);
+                Matcher assignment = Pattern.compile("(?s)\\s*this\\s*\\.\\s*([A-Za-z_$][\\w$]*)\\s*=\\s*(.+?)\\s*").matcher(assignments[i]);
+                if (!assignment.matches()) throw new IllegalArgumentException("Only assignments to this.field are supported in constructors.");
+                String fieldName = assignment.group(1), value = assignment.group(2);
                 var field = type.members().stream().filter(m -> m.kind().equals("FIELD") && m.name().equals(fieldName)
                         && !m.modifiers().contains("static") && !m.modifiers().contains("final")).findFirst();
                 String fieldType = field.flatMap(JavaFrontendModel.MemberModel::type)
                         .map(t -> t.name().equals("boolean") ? "bool" : t.name()).orElse("");
-                if (fieldType.isEmpty() || !fieldType.equals(parameterTypes.get(parameter)))
-                    throw new IllegalArgumentException("Constructor assignments require a mutable primitive field and a matching parameter.");
                 var span = member.sourceSpan();
+                com.tascode.codebridge.ir.Expression expression;
+                if (value.matches("[A-Za-z_$][\\w$]*") && fieldType.equals(parameterTypes.get(value)) && !fieldType.isEmpty()) {
+                    expression = new com.tascode.codebridge.ir.NameExpression(1, span, value);
+                } else if (fieldType.equals("int")) {
+                    expression = lowerIntegerConstructorExpression(value, parameterTypes, span);
+                } else {
+                    throw new IllegalArgumentException("Constructor assignments require a mutable primitive field and a matching parameter.");
+                }
                 statements.add(new com.tascode.codebridge.ir.ExpressionStatement(1, span,
                         new com.tascode.codebridge.ir.AssignmentExpression(1, span,
                                 new com.tascode.codebridge.ir.NameExpression(1, span, fieldName),
-                                new com.tascode.codebridge.ir.NameExpression(1, span, parameter))));
+                                expression)));
             }
         }
         return new com.tascode.codebridge.ir.ConstructorDeclaration(1, member.sourceSpan(), type.name(),
                 parameters, List.of(), member.modifiers(), new com.tascode.codebridge.ir.BlockStatement(1, member.sourceSpan(), statements));
+    }
+
+    private com.tascode.codebridge.ir.Expression lowerIntegerConstructorExpression(
+            String value, java.util.Map<String, String> parameters, SourceSpan span) {
+        // Reuse the expression parser, then admit only side-effect-free int arithmetic.
+        var parsed = functionParser.parse("int __constructor_value() { return " + value + "; }");
+        if (!parsed.successful() || !(parsed.root() instanceof com.tascode.codebridge.ir.Program program)
+                || program.functions().size() != 1 || program.functions().getFirst().body().statements().size() != 1
+                || !(program.functions().getFirst().body().statements().getFirst() instanceof com.tascode.codebridge.ir.ReturnStatement ret)
+                || ret.value().isEmpty())
+            throw new IllegalArgumentException("Unsupported constructor expression.");
+        return checkedIntegerConstructorExpression(ret.value().orElseThrow(), parameters, span);
+    }
+
+    private com.tascode.codebridge.ir.Expression checkedIntegerConstructorExpression(
+            com.tascode.codebridge.ir.Expression expression, java.util.Map<String, String> parameters, SourceSpan span) {
+        if (expression instanceof com.tascode.codebridge.ir.NameExpression name && "int".equals(parameters.get(name.name())))
+            return new com.tascode.codebridge.ir.NameExpression(1, span, name.name());
+        if (expression instanceof com.tascode.codebridge.ir.LiteralExpression literal && literal.value() instanceof Integer)
+            return new com.tascode.codebridge.ir.LiteralExpression(1, span, literal.value());
+        if (expression instanceof com.tascode.codebridge.ir.BinaryExpression binary && List.of("+", "-", "*").contains(binary.operator()))
+            return new com.tascode.codebridge.ir.BinaryExpression(1, span, binary.operator(),
+                    checkedIntegerConstructorExpression(binary.left(), parameters, span),
+                    checkedIntegerConstructorExpression(binary.right(), parameters, span));
+        if (expression instanceof com.tascode.codebridge.ir.UnaryExpression unary && List.of("+", "-").contains(unary.operator()))
+            return new com.tascode.codebridge.ir.UnaryExpression(1, span, unary.operator(),
+                    checkedIntegerConstructorExpression(unary.operand(), parameters, span));
+        throw new IllegalArgumentException("Constructor expressions may only use int parameters, integer literals, and +, - or *.");
     }
 
     private LoweredJavaProgram attachInstanceMethods(com.tascode.codebridge.ir.Program program,

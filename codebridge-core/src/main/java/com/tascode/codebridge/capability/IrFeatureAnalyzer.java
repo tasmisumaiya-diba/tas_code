@@ -15,7 +15,6 @@ public final class IrFeatureAnalyzer {
     private void visit(IrNode node, Set<String> features) {
         if (node instanceof Program program) {
             if (!program.enums().isEmpty()) features.add("enums");
-            if (!program.classes().isEmpty()) features.add("classes");
             for (GlobalVariableDeclaration global : program.globals()) visit(global, features);
             for (ClassDeclaration type : program.classes()) visit(type, features);
             for (FunctionDeclaration function : program.functions()) visit(function, features);
@@ -25,6 +24,10 @@ public final class IrFeatureAnalyzer {
             if (byteType(global.type())) features.add("byte");
             global.initializer().ifPresent(value -> visit(value, features));
         } else if (node instanceof ClassDeclaration type) {
+            if (type.modifiers().contains("clang-aggregate")) {
+                features.add("records");
+                return;
+            }
             features.add("classes");
             if (!type.typeParameters().isEmpty()) features.add("generics");
             if (type.superclass().isPresent() || !type.interfaces().isEmpty()) features.add("inheritance");
@@ -115,6 +118,9 @@ public final class IrFeatureAnalyzer {
         } else if (node instanceof UpdateExpression update) {
             features.add("assignments");
             visit(update.target(), features);
+        } else if (node instanceof CastExpression cast) {
+            features.add("scalar-conversions");
+            visit(cast.operand(), features);
         } else if (node instanceof UnaryExpression unary) {
             features.add(unary.operator().equals("!") ? "boolean-logic" : "integer-arithmetic");
             visit(unary.operand(), features);

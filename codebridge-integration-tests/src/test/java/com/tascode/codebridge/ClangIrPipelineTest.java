@@ -5,16 +5,58 @@ import com.tascode.codebridge.frontend.clang.ClangIrLowerer;
 import com.tascode.codebridge.frontend.clang.ClangSemanticModel;
 import com.tascode.codebridge.frontend.clang.SemanticAstNode;
 import com.tascode.codebridge.language.Language;
+import com.tascode.codebridge.ir.*;
 import com.tascode.codebridge.validation.CompilerValidationService;
 import com.tascode.codebridge.validation.ValidationStatus;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Assumptions;
 import static org.junit.jupiter.api.Assertions.*;
 
 class ClangIrPipelineTest {
+    @Test void scalarCastGeneratesCompilableTargets() {
+        SourceSpan span = SourceSpan.point(1, 1);
+        CastExpression cast = new CastExpression(1, span, "double", new LiteralExpression(1, span, 2), false);
+        BlockStatement body = new BlockStatement(1, span, List.of(new ReturnStatement(1, span, Optional.of(cast))));
+        Program program = new Program(1, span, List.of(new FunctionDeclaration(1, span, "double", "value", List.of(), body)), List.of());
+        for (Language target : List.of(Language.C, Language.CPP, Language.JAVA)) {
+            var result = CodeBridge.createPipeline().convertIr(Language.C, target, program);
+            assertTrue(result.successful(), result.diagnostics().toString());
+            var validation = new CompilerValidationService().validate(target, result.output().orElseThrow());
+            if (validation.status() != ValidationStatus.COMPILER_UNAVAILABLE)
+                assertTrue(validation.successful(), validation.diagnostics().toString());
+        }
+    }
+    @Test void aggregateGlobalsAndArraysGenerateCompilableCAndCpp() {
+        SourceSpan span = SourceSpan.point(1, 1);
+        FieldDeclaration field = new FieldDeclaration(1, span, "x", new TypeReference(1, span, "int"), Set.of("public"), Optional.empty());
+        ClassDeclaration record = new ClassDeclaration(1, span, "Point", ClassDeclaration.Kind.RECORD,
+                Set.of("clang-aggregate"), "", List.of(), Optional.empty(), List.of(), List.of(field), List.of(), List.of(), List.of());
+        GlobalVariableDeclaration global = new GlobalVariableDeclaration(1, span, "total", "int",
+                Optional.of(new LiteralExpression(1, span, 2)), false, "c-external");
+        EnumDeclaration enumeration = new EnumDeclaration(1, span, "Mode", List.of(new EnumDeclaration.Enumerator(1, span, "OFF", 0)));
+        NameExpression member = new NameExpression(1, span, "p.x");
+        BlockStatement body = new BlockStatement(1, span, List.of(
+                new VariableDeclaration(1, span, "p", "Point", Optional.empty()),
+                new ExpressionStatement(1, span, new AssignmentExpression(1, span, member, new NameExpression(1, span, "total"))),
+                new ReturnStatement(1, span, Optional.of(member))));
+        Program program = new Program(1, span, List.of(new FunctionDeclaration(1, span, "int", "main", List.of(), body)),
+                List.of(), List.of(global), List.of(enumeration), List.of(record));
+        for (Language target : List.of(Language.C, Language.CPP)) {
+            var result = CodeBridge.createPipeline().convertIr(Language.C, target, program);
+            assertTrue(result.successful(), result.diagnostics().toString());
+            String output = result.output().orElseThrow();
+            assertTrue(output.contains("struct Point"), output);
+            var compilation = new CompilerValidationService().validate(target, output);
+            if (compilation.status() != ValidationStatus.COMPILER_UNAVAILABLE)
+                assertTrue(compilation.successful(), compilation.diagnostics().toString() + "\n" + output);
+        }
+        assertFalse(CodeBridge.createPipeline().convertIr(Language.C, Language.JAVA, program).successful());
+    }
+
     @Test void loweredClangIrRunsThroughExistingSharedConversionPipeline() {
         String source = "int add(int a, int b) { return a + b; }";
         SemanticAstNode left = node("DeclRefExpr", "a", "int", source, "a", List.of());

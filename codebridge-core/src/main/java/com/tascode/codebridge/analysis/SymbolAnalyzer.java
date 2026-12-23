@@ -93,7 +93,8 @@ public final class SymbolAnalyzer {
             }
         } else if (expression instanceof BinaryExpression binary) {
             analyzeExpression(binary.left(), scopes, diagnostics); analyzeExpression(binary.right(), scopes, diagnostics);
-        } else if (expression instanceof UnaryExpression unary) analyzeExpression(unary.operand(), scopes, diagnostics);
+        } else if (expression instanceof CastExpression cast) analyzeExpression(cast.operand(), scopes, diagnostics);
+        else if (expression instanceof UnaryExpression unary) analyzeExpression(unary.operand(), scopes, diagnostics);
         else if (expression instanceof AssignmentExpression assignment) {
             analyzeExpression(assignment.target(), scopes, diagnostics); analyzeExpression(assignment.value(), scopes, diagnostics);
         } else if (expression instanceof UpdateExpression update) analyzeExpression(update.target(), scopes, diagnostics);

@@ -104,6 +104,7 @@ public final class FunctionCallAnalyzer {
     private boolean containsFunctionCall(Expression expression) {
         if (expression instanceof CallExpression) return true;
         if (expression instanceof BinaryExpression binary) return containsFunctionCall(binary.left()) || containsFunctionCall(binary.right());
+        if (expression instanceof CastExpression cast) return containsFunctionCall(cast.operand());
         if (expression instanceof UnaryExpression unary) return containsFunctionCall(unary.operand());
         if (expression instanceof AssignmentExpression assignment) return containsFunctionCall(assignment.value());
         if (expression instanceof ArrayAccessExpression access) return containsFunctionCall(access.array()) || containsFunctionCall(access.index());
@@ -112,6 +113,7 @@ public final class FunctionCallAnalyzer {
     private boolean hasExpressionSideEffects(Expression expression) {
         if (expression instanceof CallExpression || expression instanceof AssignmentExpression || expression instanceof UpdateExpression) return true;
         if (expression instanceof BinaryExpression binary) return hasExpressionSideEffects(binary.left()) || hasExpressionSideEffects(binary.right());
+        if (expression instanceof CastExpression cast) return hasExpressionSideEffects(cast.operand());
         if (expression instanceof UnaryExpression unary) return hasExpressionSideEffects(unary.operand());
         if (expression instanceof ArrayAccessExpression access) return hasExpressionSideEffects(access.array()) || hasExpressionSideEffects(access.index());
         return false;
@@ -406,6 +408,8 @@ public final class FunctionCallAnalyzer {
             }
             visitExpression(binary.left(), functions, locals, source, target, diagnostics);
             visitExpression(binary.right(), functions, locals, source, target, diagnostics);
+        } else if (expression instanceof CastExpression cast) {
+            visitExpression(cast.operand(), functions, locals, source, target, diagnostics);
         } else if (expression instanceof UnaryExpression unary) {
             if (source == Language.JAVA && target == Language.CPP && unary.operator().equals("-")
                     && javaIntegral(typeOf(unary.operand(), locals, functions))) {
@@ -596,6 +600,7 @@ boolean puts = call.callee().equals("puts");
             return containsMixedStringConcat(binary.left(), locals, functions)
                     || containsMixedStringConcat(binary.right(), locals, functions);
         }
+        if (expression instanceof CastExpression cast) return containsMixedStringConcat(cast.operand(), locals, functions);
         if (expression instanceof UnaryExpression unary) return containsMixedStringConcat(unary.operand(), locals, functions);
         return false;
     }
@@ -636,7 +641,8 @@ boolean puts = call.callee().equals("puts");
             if (NUMERIC.contains(left) && NUMERIC.contains(right)) return wider(left, right);
             if (binary.operator().equals("+") && left.equals("string") && right.equals("string")) return "string";
             if (!left.equals("unknown") && !right.equals("unknown")) return "invalid";
-        } else if (expression instanceof UnaryExpression unary) {
+        } else if (expression instanceof CastExpression cast) return cast.targetType();
+        else if (expression instanceof UnaryExpression unary) {
             if (unary.operator().equals("!")) return "bool";
             String operand = typeOf(unary.operand(), locals, functions);
             return Set.of("byte", "short", "char").contains(operand) ? "int" : operand;

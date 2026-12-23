@@ -115,6 +115,8 @@ public final class ConditionTypeAnalyzer {
             } else if (op.equals("%") && (left.equals("float") || left.equals("double") || right.equals("float") || right.equals("double"))) {
                 error("CB-TYPE-INTEGRAL-OPERANDS", "Remainder operator '%' requires integral operands.", binary, diagnostics);
             }
+        } else if (expression instanceof CastExpression cast) {
+            visitExpression(cast.operand(), variables, from, to, diagnostics);
         } else if (expression instanceof UnaryExpression unary) {
             visitExpression(unary.operand(), variables, from, to, diagnostics);
             String operand = typeOf(unary.operand(), variables);
@@ -161,7 +163,8 @@ public final class ConditionTypeAnalyzer {
             if (Set.of("<<", ">>").contains(binary.operator())) return Set.of("byte", "short", "char").contains(left) ? "int" : left;
             if (NUMERIC.contains(left) && NUMERIC.contains(right)) return "int";
             if (binary.operator().equals("+") && left.equals("string") && right.equals("string")) return "string";
-        } else if (expression instanceof UnaryExpression unary) return unary.operator().equals("!") ? "bool" : typeOf(unary.operand(), variables);
+        } else if (expression instanceof CastExpression cast) return cast.targetType();
+        else if (expression instanceof UnaryExpression unary) return unary.operator().equals("!") ? "bool" : typeOf(unary.operand(), variables);
         return "unknown";
     }
 

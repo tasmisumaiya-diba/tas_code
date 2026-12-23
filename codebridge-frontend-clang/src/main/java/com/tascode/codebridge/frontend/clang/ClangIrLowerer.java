@@ -4,6 +4,7 @@ import com.tascode.codebridge.diagnostic.Diagnostic;
 import com.tascode.codebridge.diagnostic.Severity;
 import com.tascode.codebridge.diagnostic.SourceSpan;
 import com.tascode.codebridge.ir.AssignmentExpression;
+import com.tascode.codebridge.ir.*;
 import com.tascode.codebridge.ir.BinaryExpression;
 import com.tascode.codebridge.ir.BreakStatement;
 import com.tascode.codebridge.ir.BlockStatement;
@@ -43,7 +44,7 @@ public final class ClangIrLowerer {
     private static final int IR_VERSION = IrVersions.CURRENT;
     private static final Set<String> SCALAR_TYPES = Set.of("void", "_Bool", "bool", "char", "short", "int", "long", "long long", "float", "double");
     private static final Set<String> BINARY_OPERATORS = Set.of("+", "-", "*", "/", "%", "<<", ">>", "<", "<=", ">", ">=", "==", "!=", "&", "|", "^", "&&", "||", "=");
-    private static final Set<String> EXPRESSION_WRAPPERS = Set.of("UnexposedExpr", "ImplicitCastExpr", "CStyleCastExpr", "ConstantExpr", "ParenExpr", "FullExpr");
+    private static final Set<String> EXPRESSION_WRAPPERS = Set.of("UnexposedExpr", "ImplicitCastExpr", "CStyleCastExpr", "CXXStaticCastExpr", "ConstantExpr", "ParenExpr", "FullExpr");
     private static final Pattern INTEGER_SUFFIX = Pattern.compile("(?i)(?:u|l|ll)+$");
     private static final Pattern FLOATING_LITERAL = Pattern.compile("(?i)(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:e[+-]?[0-9]+)?[f]?");
     private static final List<String> OPERATORS = List.of("<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "+", "-", "*", "/", "%", "<", ">", "&", "|", "^", "=");
@@ -59,7 +60,19 @@ public final class ClangIrLowerer {
         }
 
         List<FunctionDeclaration> functions = new ArrayList<>();
+        List<GlobalVariableDeclaration> globals = new ArrayList<>();
+        List<EnumDeclaration> enums = new ArrayList<>();
+        List<ClassDeclaration> records = new ArrayList<>();
         Set<String> functionNames = new HashSet<>();
+        for (SemanticAstNode declaration : model.declarations()) {
+            if (declaration.kind().equals("StructDecl") && isDefinition(declaration)) context.recordNames.add(declaration.name());
+        }
+        for (SemanticAstNode declaration : model.declarations()) {
+            if (declaration.kind().equals("EnumDecl") && isDefinition(declaration)) {
+                try { enums.add(context.enumeration(declaration)); }
+                catch (LoweringFailure failure) { context.diagnostics.add(failure.diagnostic); }
+            }
+        }
         for (SemanticAstNode declaration : model.declarations()) {
             if (declaration.kind().equals("FunctionDecl")) {
                 if (!isDefinition(declaration)) {
@@ -78,16 +91,24 @@ public final class ClangIrLowerer {
                 } catch (IllegalArgumentException invalidIr) {
                     context.fail("CB-CLANG-IR-INVARIANT", "Clang AST shape violated a shared IR invariant: " + invalidIr.getMessage(), declaration);
                 }
+            } else if (declaration.kind().equals("VarDecl") || declaration.kind().equals("StructDecl") || declaration.kind().equals("EnumDecl")) {
+                try {
+                    if (declaration.kind().equals("VarDecl")) globals.add(context.global(declaration));
+                    else if (!isDefinition(declaration)) throw context.failure("CB-CLANG-FORWARD-DECL-UNSUPPORTED", "Forward declarations require a definition in this source unit.", declaration);
+                    else if (declaration.kind().equals("StructDecl")) records.add(context.record(declaration));
+                } catch (LoweringFailure failure) { context.diagnostics.add(failure.diagnostic); }
+                catch (IllegalArgumentException invalidIr) { context.fail("CB-CLANG-IR-INVARIANT", invalidIr.getMessage(), declaration); }
             } else {
                 context.fail("CB-CLANG-DECLARATION-UNSUPPORTED", describeTopLevel(declaration), declaration);
             }
         }
-        if (functions.isEmpty() && context.diagnostics.isEmpty()) {
+        if (functions.isEmpty() && globals.isEmpty() && enums.isEmpty() && records.isEmpty() && context.diagnostics.isEmpty()) {
             context.fail("CB-CLANG-NO-FUNCTIONS", "No free function definitions were found to lower into the current shared IR.", model.declarations().isEmpty() ? null : model.declarations().get(0));
         }
         if (context.hasErrors()) return new LoweringResult(null, context.diagnostics);
         SourceSpan programSpan = context.programSpan();
-        return new LoweringResult(new Program(IR_VERSION, programSpan, functions, includes == null ? List.of() : includes), context.diagnostics);
+        return new LoweringResult(new Program(IR_VERSION, programSpan, functions, includes == null ? List.of() : includes,
+                globals, enums, records), context.diagnostics);
     }
 
     private static String signature(SemanticAstNode declaration) {
@@ -126,11 +147,83 @@ public final class ClangIrLowerer {
         private final String[] lines;
         private final ClangSemanticModel model;
         private final List<Diagnostic> diagnostics = new ArrayList<>();
+        private final Set<String> recordNames = new HashSet<>();
+        private final Map<String, Integer> enumValues = new java.util.HashMap<>();
 
         private LoweringContext(String source, ClangSemanticModel model) {
             this.source = source;
             this.lines = source.split("\\R", -1);
             this.model = model;
+        }
+
+        private GlobalVariableDeclaration global(SemanticAstNode node) {
+            String spelling = slice(node);
+            if (spelling.matches("(?s).*\\b(?:extern|thread_local|volatile|_Atomic)\\b.*"))
+                throw failure("CB-CLANG-GLOBAL-STORAGE", "External declarations, thread-local and volatile globals require additional storage semantics.", node);
+            String type = cleanType(node.canonicalType().isBlank() ? node.type() : node.canonicalType());
+            boolean readOnly = type.startsWith("const ") || Boolean.parseBoolean(node.attributes().getOrDefault("constQualified", "false"));
+            if (type.startsWith("const ")) type = type.substring(6);
+            if (!SCALAR_TYPES.contains(type) || type.equals("void")) throw failure("CB-CLANG-GLOBAL-TYPE", typeMessage(type), node);
+            Optional<Expression> initializer = Optional.empty();
+            if (!node.children().isEmpty()) {
+                if (node.children().size() != 1) throw failure("CB-CLANG-GLOBAL-INITIALIZER", "Global initializer has an unsupported AST shape.", node);
+                Expression value = expression(node.children().getFirst());
+                if (!(value instanceof LiteralExpression) && !(value instanceof UnaryExpression unary && unary.operand() instanceof LiteralExpression))
+                    throw failure("CB-CLANG-GLOBAL-INITIALIZER", "Only constant scalar global initializers are supported.", node);
+                initializer = Optional.of(value);
+            }
+            boolean internal = spelling.matches("(?s).*\\bstatic\\b.*") || model.language() == Language.CPP && readOnly;
+            return new GlobalVariableDeclaration(IR_VERSION, span(node), node.name(), type, initializer, readOnly,
+                    internal ? "c-internal" : "c-external");
+        }
+
+        private EnumDeclaration enumeration(SemanticAstNode node) {
+            List<EnumDeclaration.Enumerator> values = new ArrayList<>();
+            int next = 0;
+            for (SemanticAstNode child : node.children()) {
+                if (!child.kind().equals("EnumConstantDecl"))
+                    throw failure("CB-CLANG-ENUM-UNSUPPORTED", "Enum contains an unsupported declaration or attribute.", child);
+                int value = next;
+                if (!child.children().isEmpty()) {
+                    if (child.children().size() != 1) throw failure("CB-CLANG-ENUM-VALUE", "Enum value must be a signed integer literal.", child);
+                    Expression expression = expression(child.children().getFirst());
+                    try {
+                        if (expression instanceof LiteralExpression literal && literal.value() instanceof Number number)
+                            value = new BigInteger(number.toString()).intValueExact();
+                        else if (expression instanceof UnaryExpression unary && unary.operator().equals("-")
+                                && unary.operand() instanceof LiteralExpression literal && literal.value() instanceof Number number)
+                            value = new BigInteger(number.toString()).negate().intValueExact();
+                        else throw new ArithmeticException();
+                    } catch (ArithmeticException | NumberFormatException invalid) {
+                        throw failure("CB-CLANG-ENUM-VALUE", "Enum value must fit a signed 32-bit integer literal.", child);
+                    }
+                }
+                values.add(new EnumDeclaration.Enumerator(IR_VERSION, span(child), child.name(), value));
+                enumValues.put(child.name(), value);
+                if (value == Integer.MAX_VALUE && values.size() < node.children().size())
+                    throw failure("CB-CLANG-ENUM-VALUE", "Implicit enum value exceeds the supported signed 32-bit range.", child);
+                next = value == Integer.MAX_VALUE ? value : value + 1;
+            }
+            if (values.isEmpty() || slice(node).contains("enum class") || slice(node).contains("enum struct"))
+                throw failure("CB-CLANG-ENUM-UNSUPPORTED", "Only nonempty unscoped enums are supported.", node);
+            return new EnumDeclaration(IR_VERSION, span(node), node.name(), values);
+        }
+
+        private ClassDeclaration record(SemanticAstNode node) {
+            if (node.name().isBlank()) throw failure("CB-CLANG-RECORD-UNSUPPORTED", "Anonymous records require a named type.", node);
+            List<FieldDeclaration> fields = new ArrayList<>();
+            for (SemanticAstNode child : node.children()) {
+                if (!child.kind().equals("FieldDecl") || child.name().isBlank() || slice(child).contains(":"))
+                    throw failure("CB-CLANG-RECORD-UNSUPPORTED", "Only plain scalar fields without bit widths, methods, bases or attributes are supported.", child);
+                String type = scalarType(child);
+                if (!child.children().isEmpty() || Boolean.parseBoolean(child.attributes().getOrDefault("constQualified", "false")))
+                    throw failure("CB-CLANG-RECORD-UNSUPPORTED", "Field initializers and qualified fields require additional object semantics.", child);
+                fields.add(new FieldDeclaration(IR_VERSION, span(child), child.name(), new TypeReference(IR_VERSION, span(child), type),
+                        Set.of("public"), Optional.empty()));
+            }
+            if (fields.isEmpty()) throw failure("CB-CLANG-RECORD-UNSUPPORTED", "Empty records have different C and C++ layouts.", node);
+            return new ClassDeclaration(IR_VERSION, span(node), node.name(), ClassDeclaration.Kind.RECORD, Set.of("clang-aggregate"), "",
+                    List.of(), Optional.empty(), List.of(), fields, List.of(), List.of(), List.of());
         }
 
         private FunctionDeclaration function(SemanticAstNode node) {
@@ -270,12 +363,43 @@ public final class ClangIrLowerer {
             List<Statement> result = new ArrayList<>();
             for (SemanticAstNode child : node.children()) {
                 if (!child.kind().equals("VarDecl")) throw failure("CB-CLANG-DECLARATOR-UNSUPPORTED", "Declaration statement contains unsupported AST child '" + child.kind() + "'.", child);
-                String type = scalarType(child);
                 String declarationText = slice(child);
                 if (declarationText.matches("(?s).*\\b(?:static|register|extern|thread_local)\\b.*")) {
                     throw failure("CB-CLANG-STORAGE-UNSUPPORTED", "Local storage duration or linkage cannot be dropped during conversion.", child);
                 }
                 if (child.name().isBlank()) throw failure("CB-CLANG-VARIABLE-NAME-MISSING", "A local variable without a name cannot be represented by the shared IR.", child);
+                String resolved = cleanType(child.canonicalType().isBlank() ? child.type() : child.canonicalType());
+                Matcher array = Pattern.compile("^(.+?)\\s*\\[([0-9]+)\\]$").matcher(resolved);
+                if (array.matches()) {
+                    String element = array.group(1).strip();
+                    int size;
+                    try { size = Integer.parseInt(array.group(2)); }
+                    catch (NumberFormatException invalid) { throw failure("CB-CLANG-ARRAY-SIZE", "Array bound exceeds the supported integer range.", child); }
+                    if (!SCALAR_TYPES.contains(element) || element.equals("void") || size <= 0)
+                        throw failure("CB-CLANG-ARRAY-TYPE", "Only positive fixed-size arrays of plain scalar elements are supported.", child);
+                    List<SemanticAstNode> initializers = child.children().stream().filter(c -> c.kind().equals("InitListExpr")).toList();
+                    if (initializers.size() > 1 || child.children().stream().anyMatch(c -> !Set.of("IntegerLiteral", "BinaryOperator", "ConstantExpr", "InitListExpr").contains(c.kind())))
+                        throw failure("CB-CLANG-ARRAY-INITIALIZER", "Array declaration contains unsupported bounds or initializer expressions.", child);
+                    result.add(new ArrayDeclaration(IR_VERSION, span(child), element, child.name(),
+                            new LiteralExpression(IR_VERSION, span(child), size), !initializers.isEmpty(),
+                            model.language() == Language.C ? ArrayKind.C_ARRAY : ArrayKind.CPP_ARRAY));
+                    if (!initializers.isEmpty()) {
+                        List<SemanticAstNode> values = initializers.getFirst().children();
+                        if (values.size() > size) throw failure("CB-CLANG-ARRAY-INITIALIZER", "Too many array initializer elements.", child);
+                        for (int i = 0; i < values.size(); i++) {
+                            Expression value = expression(values.get(i));
+                            if (!(value instanceof LiteralExpression)) throw failure("CB-CLANG-ARRAY-INITIALIZER", "Only literal array initializers are supported.", values.get(i));
+                            Expression target = new ArrayAccessExpression(IR_VERSION, span(child), new NameExpression(IR_VERSION, span(child), child.name()),
+                                    new LiteralExpression(IR_VERSION, span(child), i));
+                            result.add(new ExpressionStatement(IR_VERSION, span(child), new AssignmentExpression(IR_VERSION, span(child), target, value)));
+                        }
+                    }
+                    continue;
+                }
+                String recordType = resolved.startsWith("struct ") ? resolved.substring(7) : resolved;
+                boolean aggregate = recordNames.contains(recordType);
+                String type = aggregate ? recordType : scalarType(child);
+                if (aggregate && child.children().stream().anyMatch(c -> !c.kind().equals("TypeRef"))) throw failure("CB-CLANG-RECORD-INITIALIZER", "Record initializers require aggregate initialization semantics.", child);
                 Optional<Expression> initializer = child.children().isEmpty() ? Optional.empty()
                         : child.children().size() == 1 ? Optional.of(expression(child.children().get(0)))
                         : throwFailure("CB-CLANG-INITIALIZER-UNSUPPORTED", "Variable declaration has multiple initializer AST nodes.", child);
@@ -289,6 +413,18 @@ public final class ClangIrLowerer {
         }
 
         private Expression expression(SemanticAstNode raw) {
+            if (Set.of("ImplicitCastExpr", "CStyleCastExpr", "CXXStaticCastExpr", "UnexposedExpr").contains(raw.kind()) && raw.children().size() == 1) {
+                SemanticAstNode child = raw.children().getFirst();
+                String outer = cleanType(raw.canonicalType().isBlank() ? raw.type() : raw.canonicalType());
+                String inner = cleanType(child.canonicalType().isBlank() ? child.type() : child.canonicalType());
+                // These conversions have a direct scalar representation in all three targets.
+                if ((outer.equals("int") && inner.equals("short"))
+                        || (outer.equals("double") && Set.of("short", "int", "float").contains(inner)))
+                    return new CastExpression(IR_VERSION, span(raw), outer, expression(child), raw.kind().equals("ImplicitCastExpr") || raw.kind().equals("UnexposedExpr"));
+                if (!outer.equals(inner) && SCALAR_TYPES.contains(outer) && SCALAR_TYPES.contains(inner)
+                        && !outer.equals("void") && !inner.equals("void"))
+                    throw failure("CB-CLANG-CAST-UNSUPPORTED", "Scalar conversion from '" + inner + "' to '" + outer + "' is not supported by this lowering stage.", raw);
+            }
             SemanticAstNode node = unwrap(raw);
             SourceSpan location = span(node);
             return switch (node.kind()) {
@@ -296,6 +432,8 @@ public final class ClangIrLowerer {
                 case "FloatingLiteral" -> new LiteralExpression(IR_VERSION, location, floating(node));
                 case "CXXBoolLiteralExpr" -> new LiteralExpression(IR_VERSION, location, slice(node).equals("true"));
                 case "DeclRefExpr" -> name(node);
+                case "ArraySubscriptExpr" -> arrayAccess(node);
+                case "MemberRefExpr" -> memberAccess(node);
                 case "BinaryOperator" -> binary(node);
                 case "UnaryOperator" -> unary(node);
                 case "CallExpr" -> call(node);
@@ -307,24 +445,55 @@ public final class ClangIrLowerer {
             if (!EXPRESSION_WRAPPERS.contains(node.kind())) return node;
             if (node.children().size() != 1) throw failure("CB-CLANG-EXPRESSION-WRAPPER", "Clang expression wrapper '" + node.kind() + "' does not contain exactly one expression.", node);
             SemanticAstNode child = node.children().get(0);
-            if (node.kind().equals("ImplicitCastExpr") || node.kind().equals("CStyleCastExpr")) {
+            if (Set.of("ImplicitCastExpr", "CStyleCastExpr", "CXXStaticCastExpr").contains(node.kind())) {
                 String outer = cleanType(node.canonicalType().isBlank() ? node.type() : node.canonicalType());
                 String inner = cleanType(child.canonicalType().isBlank() ? child.type() : child.canonicalType());
-                if (!outer.equals(inner)) throw failure("CB-CLANG-CAST-UNSUPPORTED", "Clang inserted a conversion from '" + inner + "' to '" + outer + "'. Its value-conversion semantics are not represented in the current IR.", node);
+                SemanticAstNode reference = findReference(child);
+                boolean enumPromotion = node.kind().equals("ImplicitCastExpr") && outer.equals("int") && reference != null
+                        && model.symbols().containsKey(reference.referencedSymbolId())
+                        && model.symbols().get(reference.referencedSymbolId()).kind().equals("EnumConstantDecl");
+                if (!outer.equals(inner) && !enumPromotion && !supportedCast(inner, outer)) throw failure("CB-CLANG-CAST-UNSUPPORTED", "Clang inserted a conversion from '" + inner + "' to '" + outer + "'. Its value-conversion semantics are not represented in the current IR.", node);
             }
             return unwrap(child);
+        }
+
+        private boolean supportedCast(String inner, String outer) {
+            return outer.equals("int") && inner.equals("short")
+                    || outer.equals("double") && Set.of("short", "int", "float").contains(inner);
         }
 
         private Expression name(SemanticAstNode node) {
             if (node.referencedName().isBlank()) throw failure("CB-CLANG-REFERENCE-UNRESOLVED", "Clang did not resolve the referenced declaration for this name.", node);
             SemanticSymbol symbol = model.symbols().get(node.referencedSymbolId());
-            if (symbol != null && symbol.kind().equals("VarDecl") && symbol.scope().isBlank()) {
-                throw failure("CB-CLANG-GLOBAL-UNSUPPORTED", "Reference to global variable '" + symbol.name() + "' requires global-state IR, which this stage does not provide.", node);
-            }
+            if (symbol != null && symbol.kind().equals("EnumConstantDecl") && enumValues.containsKey(node.referencedName()))
+                return new LiteralExpression(IR_VERSION, span(node), enumValues.get(node.referencedName()));
             if (symbol != null && (symbol.kind().equals("FunctionDecl") || symbol.kind().equals("CXXMethod"))) {
                 throw failure("CB-CLANG-FUNCTION-VALUE-UNSUPPORTED", "Function references as values (including function pointers) are not represented by this IR stage.", node);
             }
             return new NameExpression(IR_VERSION, span(node), node.referencedName());
+        }
+
+        private Expression arrayAccess(SemanticAstNode node) {
+            if (node.children().size() != 2) throw failure("CB-CLANG-ARRAY-ACCESS", "Array access requires a base and an index.", node);
+            SemanticAstNode base = node.children().getFirst();
+            // Clang inserts an array-to-pointer decay for subscripting. Accept it only when
+            // its operand has a concrete array type, never for an arbitrary pointer.
+            if (base.kind().equals("UnexposedExpr") && base.children().size() == 1) {
+                SemanticAstNode operand = base.children().getFirst();
+                String type = operand.canonicalType().isBlank() ? operand.type() : operand.canonicalType();
+                if (type.contains("[")) base = operand;
+            }
+            Expression array = expression(base);
+            if (!(array instanceof NameExpression)) throw failure("CB-CLANG-ARRAY-ACCESS", "Only direct local array indexing is supported.", node);
+            return new ArrayAccessExpression(IR_VERSION, span(node), array, expression(node.children().get(1)));
+        }
+
+        private Expression memberAccess(SemanticAstNode node) {
+            if (node.children().size() != 1 || node.referencedName().isBlank() || slice(node).contains("->"))
+                throw failure("CB-CLANG-MEMBER-ACCESS", "Only direct fields of plain local records are supported.", node);
+            Expression base = expression(node.children().getFirst());
+            if (!(base instanceof NameExpression name)) throw failure("CB-CLANG-MEMBER-ACCESS", "Nested and pointer field access are unsupported.", node);
+            return new NameExpression(IR_VERSION, span(node), name.name() + "." + node.referencedName());
         }
 
         private Expression binary(SemanticAstNode node) {

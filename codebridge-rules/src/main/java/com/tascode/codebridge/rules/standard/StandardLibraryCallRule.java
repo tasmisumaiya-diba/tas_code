@@ -258,6 +258,7 @@ public final class StandardLibraryCallRule implements ConversionRule {
     }
 
     private boolean isSideEffectFree(Expression expression) {
+        if (expression instanceof CastExpression cast) return isSideEffectFree(cast.operand());
         if (expression instanceof NameExpression || expression instanceof LiteralExpression) return true;
         if (expression instanceof BinaryExpression binary)
             return isSideEffectFree(binary.left()) && isSideEffectFree(binary.right());
@@ -269,6 +270,8 @@ public final class StandardLibraryCallRule implements ConversionRule {
     }
 
     private Expression rewriteExpression(Expression expression, RuleContext context, Map<String, String> locals) {
+        if (expression instanceof CastExpression cast) return new CastExpression(cast.irVersion(), cast.sourceSpan(), cast.targetType(),
+                rewriteExpression(cast.operand(), context, locals), cast.implicit());
         if (expression instanceof BinaryExpression binary) {
             Expression left = rewriteExpression(binary.left(), context, locals);
             Expression right = rewriteExpression(binary.right(), context, locals);
@@ -357,6 +360,7 @@ public final class StandardLibraryCallRule implements ConversionRule {
             String arrayType = locals.getOrDefault(arrayName.name(), "unknown");
             return arrayType.startsWith("array:") ? arrayType.substring("array:".length()) : "unknown";
         }
+        if (expression instanceof CastExpression cast) return cast.targetType();
         if (expression instanceof UnaryExpression unary) return typeOf(unary.operand(), locals);
         if (expression instanceof BinaryExpression binary) {
             String left = typeOf(binary.left(), locals), right = typeOf(binary.right(), locals);

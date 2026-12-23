@@ -20,6 +20,11 @@ public final class JavaGenerator implements LanguageGenerator {
         if (!(root instanceof Program program)) {
             return new GenerationResult(null, List.of(Diagnostic.withoutLocation(Severity.ERROR, "CB-GEN-JAVA-ROOT", "Java generation requires a program node.")));
         }
+        for (ClassDeclaration type : program.classes()) {
+            if (type.modifiers().contains("clang-aggregate")) return new GenerationResult(null, List.of(Diagnostic.at(
+                    Severity.ERROR, "CB-GEN-JAVA-AGGREGATE-UNSUPPORTED",
+                    "C/C++ value records cannot be translated to Java reference objects without a value and aliasing model.", type.sourceSpan())));
+        }
         boolean localScanner = canUseLocalScanner(program);
         localScannerForMain.set(localScanner);
         try {
@@ -35,7 +40,12 @@ public final class JavaGenerator implements LanguageGenerator {
         if (hasInput) out.append("import java.util.Scanner;\n\n");
         out.append("public class TasCodeGenerated {\n");
         for (GlobalVariableDeclaration global : program.globals()) {
-            out.append("    ").append(global.visibility().isBlank() ? "" : global.visibility() + " ").append("static ");
+            String visibility = switch (global.visibility()) {
+                case "c-internal" -> "private";
+                case "c-external" -> "public";
+                default -> global.visibility();
+            };
+            out.append("    ").append(visibility.isBlank() ? "" : visibility + " ").append("static ");
             if (global.readOnly()) out.append("final ");
             out.append(javaType(global.type())).append(" ").append(global.name());
             global.initializer().ifPresent(value -> { out.append(" = "); expression(out, value); });
@@ -341,6 +351,7 @@ public final class JavaGenerator implements LanguageGenerator {
     }
 
     private boolean referencesName(Expression expression, String name) {
+        if (expression instanceof CastExpression cast) return referencesName(cast.operand(), name);
         if (expression instanceof NameExpression reference) return reference.name().equals(name);
         if (expression instanceof BinaryExpression binary) return referencesName(binary.left(), name) || referencesName(binary.right(), name);
         if (expression instanceof AssignmentExpression assignment) return referencesName(assignment.target(), name) || referencesName(assignment.value(), name);
@@ -549,6 +560,7 @@ public final class JavaGenerator implements LanguageGenerator {
             AssignmentFlow left = analyzeExpression(binary.left(), name, assigned);
             return left.valid() ? analyzeExpression(binary.right(), name, left.assigned()) : left;
         }
+        if (expression instanceof CastExpression cast) return analyzeExpression(cast.operand(), name, assigned);
         if (expression instanceof UnaryExpression unary) return analyzeExpression(unary.operand(), name, assigned);
         if (expression instanceof UpdateExpression update)
             return new AssignmentFlow(!update.target().name().equals(name) || assigned, assigned);
@@ -654,6 +666,10 @@ public final class JavaGenerator implements LanguageGenerator {
             else if (literal.value() instanceof Boolean value) out.append(value);
             else if (literal.value() instanceof Character value) out.append(characterLiteral(value));
             else { out.append(literal.value()); if (literal.value() instanceof Long) out.append("L"); if (literal.value() instanceof Float) out.append("f"); }
+        } else if (expression instanceof CastExpression cast) {
+            out.append("(").append(cast.targetType()).append(") (");
+            expression(out, cast.operand(), 0, false);
+            out.append(')');
         } else if (expression instanceof NameExpression name) out.append(name.name());
         else if (expression instanceof BinaryExpression binary) {
             int precedence = precedence(binary);

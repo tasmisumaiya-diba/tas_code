@@ -114,6 +114,7 @@ public final class StringEqualityRule implements ConversionRule {
             return new CallExpression(c.irVersion(),c.sourceSpan(),c.callee(),c.arguments().stream().map(x->rewriteExpression(x,types)).toList());
         }
         if (e instanceof AssignmentExpression a) return new AssignmentExpression(a.irVersion(),a.sourceSpan(),rewriteExpression(a.target(),types),rewriteExpression(a.value(),types));
+        if (e instanceof CastExpression c) return new CastExpression(c.irVersion(),c.sourceSpan(),c.targetType(),rewriteExpression(c.operand(),types),c.implicit());
         if (e instanceof UnaryExpression u) return new UnaryExpression(u.irVersion(),u.sourceSpan(),u.operator(),rewriteExpression(u.operand(),types));
         if (e instanceof ArrayAccessExpression a) return new ArrayAccessExpression(a.irVersion(),a.sourceSpan(),rewriteExpression(a.array(),types),rewriteExpression(a.index(),types));
         return e;

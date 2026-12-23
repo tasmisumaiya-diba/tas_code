@@ -30,7 +30,7 @@ Status is based on the repository implementation and test suite, not on planned 
 
 ## Remaining work
 
-1. Extend the shared IR and Clang lowering with typed casts/conversions, arrays, global state, records/enums, and source-level constructs, each with negative and positive tests.
+1. Extend the shared IR and Clang lowering with typed casts/conversions, arrays, global state, records/enums, and source-level constructs. Restricted implementations are in place; live Clang parity and broader source-level semantics remain. See the verification note below.
 2. Decide and document which default C/C++ parser cases should migrate to Clang lowering; retain the existing parser path until parity for its supported subset is demonstrated.
 3. Expand Java semantic lowering and object/runtime modeling in small feature families. Prioritize only semantics that can be preserved and tested.
 4. Increase per-direction compile and Docker behavior tests for supported array, I/O, recursion, and control-flow patterns; run Docker-backed checks in an environment with the required images.
@@ -91,3 +91,9 @@ Java-to-C++ instance-method change verification: the full `CodeBridgePipelineTes
 
 Owner-run Docker verification: the targeted literal-output C-to-Java sandbox test passed (1 test, 0 failures, 0 skips), confirming compile/run equivalence for that sample on the owner's Docker Desktop environment.
 Owner-run IntelliJ verification: project owner reports the full test suite passed with Docker available. The owner also reports the targeted Docker C-to-Java runtime equivalence test passed.
+
+## Clang lowering increment
+
+The opt-in Clang path now models fixed, positive, one-dimensional local scalar arrays, plain named scalar-field structs, unscoped enums with signed 32-bit literal values, and scalar globals with constant literal initializers. It preserves internal/external global linkage for the supported cases. Scalar conversions from short to int and from short/int/float to double are represented explicitly in the shared IR. C and C++ generators emit scalar casts, and Java can emit the corresponding numeric casts.
+
+This is a restricted subset. Array initializers must be literals. Record fields cannot have initializers, bit widths, qualifiers, methods or bases. Scoped enums, arbitrary global initializers, external declarations, volatile/thread-local storage, pointers, general casts, templates, namespaces and full ABI/layout semantics remain unsupported. The default parser path is unchanged. Synthetic AST and generated-code tests cover the increment. Live Clang/Docker parity remains to be verified on a host with Docker running before changing the default path.

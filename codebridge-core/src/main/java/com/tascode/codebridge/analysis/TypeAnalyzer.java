@@ -180,6 +180,10 @@ public final class TypeAnalyzer {
                 error("CB-TYPE-DIVIDE-BY-ZERO", "Integral division or remainder by a constant zero is not safe to convert.",
                         binary.sourceSpan(), diagnostics);
             }
+        } else if (expression instanceof CastExpression cast) {
+            checkExpression(cast.operand(), from, to, scopes, diagnostics);
+            if (!NUMERIC.contains(typeOf(cast.operand(), scopes)))
+                error("CB-TYPE-CAST-OPERAND", "Scalar conversion requires a numeric operand.", cast.sourceSpan(), diagnostics);
         } else if (expression instanceof UnaryExpression unary) {
             checkExpression(unary.operand(), from, to, scopes, diagnostics);
         } else if (expression instanceof UpdateExpression update) {
@@ -210,7 +214,8 @@ public final class TypeAnalyzer {
             if (value instanceof Double) return "double";
             if (value instanceof Number) return "int";
             if (value instanceof String) return "string";
-        } else if (expression instanceof NameExpression name) {
+        } else if (expression instanceof CastExpression cast) return cast.targetType();
+        else if (expression instanceof NameExpression name) {
             for (Map<String, String> scope : scopes) if (scope.containsKey(name.name())) return scope.get(name.name());
             int member = name.name().indexOf('.');
             if (member > 0 && name.name().indexOf('.', member + 1) < 0) {

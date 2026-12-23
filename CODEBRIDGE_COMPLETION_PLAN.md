@@ -63,7 +63,7 @@ The authoritative documented feature boundaries are in `docs/conversion-support-
 
 - The active default conversion parsers are `SubsetFunctionParser` plus C/C++ wrappers. They tokenize/parse a limited grammar and include regex-based unsupported-construct guards and limited declaration/preprocessor handling.
 - The Clang frontend is real compiler-backed parsing/semantic analysis for C17 and C++23 in a Docker image. Its semantic AST retains node kinds, source locations, type/canonical type spellings, value categories, symbol/reference IDs, and attributes.
-- `ClangIrLowerer` currently accepts free function definitions with a narrow set of scalar types, local scalar declarations, supported control flow, and selected operators/calls. It rejects global state, aggregates, templates, namespaces, pointer/reference semantics, overloads, and many other AST forms.
+- `ClangIrLowerer` accepts a restricted subset of scalar functions, control flow, fixed one-dimensional scalar arrays, plain named scalar-field structs, unscoped integer enums, scalar globals with constant literal initializers, and selected scalar conversions. Templates, namespaces, pointer/reference semantics, overloads, scoped enums, complex initializers and many other AST forms remain unsupported. The new paths have synthetic AST and generated-code tests. Live Docker-backed Clang parity remains to be verified.
 - The frontend requires the exact local `tascode-clang-frontend:1` image and Docker access. Standard headers are limited to those present in the image; arbitrary compilation databases/include paths/options are not modeled.
 
 ### Java frontend

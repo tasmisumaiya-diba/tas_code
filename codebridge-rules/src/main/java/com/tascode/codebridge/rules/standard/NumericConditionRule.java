@@ -70,6 +70,8 @@ public final class NumericConditionRule implements ConversionRule {
     }
 
     private Expression rewriteExpression(Expression expression, Map<String, String> variables) {
+        if (expression instanceof CastExpression cast) return new CastExpression(cast.irVersion(), cast.sourceSpan(), cast.targetType(),
+                rewriteExpression(cast.operand(), variables), cast.implicit());
         if (expression instanceof BinaryExpression binary) {
             Expression left = rewriteExpression(binary.left(), variables), right = rewriteExpression(binary.right(), variables);
             if (binary.operator().equals("&&") || binary.operator().equals("||")) {

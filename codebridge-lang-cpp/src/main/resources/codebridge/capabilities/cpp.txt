@@ -18,3 +18,5 @@ classes
 fields
 methods
 constructors
+records
+scalar-conversions

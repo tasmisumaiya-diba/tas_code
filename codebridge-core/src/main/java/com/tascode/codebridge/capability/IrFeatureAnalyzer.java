@@ -72,12 +72,22 @@ public final class IrFeatureAnalyzer {
             visit(array.size(), features);
         } else if (node instanceof VariableDeclaration variable) {
             features.add("variables");
+            if (variable.type().equals("__codebridge_int_list")) features.add("integer-lists");
             if (stringType(variable.type())) features.add("strings");
             if (byteType(variable.type())) features.add("byte");
             variable.initializer().ifPresent(value -> visit(value, features));
         } else if (node instanceof ReturnStatement returned) {
             features.add("return");
             returned.value().ifPresent(value -> visit(value, features));
+        } else if (node instanceof TryStatement attempt) {
+            features.add("exceptions");
+            attempt.resources().forEach(resource -> visit(resource, features));
+            visit(attempt.body(), features);
+            attempt.catches().forEach(handler -> visit(handler.body(), features));
+            attempt.finallyBlock().ifPresent(body -> visit(body, features));
+        } else if (node instanceof ThrowStatement thrown) {
+            features.add("exceptions");
+            visit(thrown.value(), features);
         } else if (node instanceof ExpressionStatement expressionStatement) {
             visit(expressionStatement.expression(), features);
         } else if (node instanceof ForStatement loop) {
@@ -126,6 +136,7 @@ public final class IrFeatureAnalyzer {
             visit(unary.operand(), features);
         } else if (node instanceof CallExpression call) {
             features.add("calls");
+            if (call.callee().startsWith("__codebridge_list_")) features.add("integer-lists");
             if (!isConsoleCall(call.callee())) {
                 for (Expression argument : call.arguments()) visit(argument, features);
             }

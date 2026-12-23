@@ -19,12 +19,30 @@ public final class FunctionCallAnalyzer {
             functions.put(key, function);
         }
         for (ClassDeclaration type : program.classes()) for (MethodDeclaration method : type.methods()) {
-            method.body().ifPresent(body -> {
+            if (method.body().isPresent() || type.modifiers().contains("java-hierarchy")) {
+                BlockStatement body = method.body().orElseGet(() -> new BlockStatement(1, method.sourceSpan(), List.of()));
                 FunctionDeclaration lowered = new FunctionDeclaration(method.irVersion(), method.sourceSpan(),
                         method.returnType().name(), type.name() + "." + method.name(), method.parameters(), body);
                 int ordinal = overloadOrdinals.merge(lowered.name(), 1, Integer::sum);
                 functions.put(ordinal == 1 ? lowered.name() : lowered.name() + "#codebridge-overload-" + ordinal, lowered);
-            });
+            }
+        }
+        for (ClassDeclaration type : program.classes()) if (type.modifiers().contains("java-hierarchy")) {
+            List<TypeReference> bases = new ArrayList<>(type.interfaces());
+            type.superclass().ifPresent(bases::add);
+            for (TypeReference base : bases) {
+                String prefix = base.name() + ".";
+                for (FunctionDeclaration inherited : List.copyOf(functions.values())) {
+                    if (!inherited.name().startsWith(prefix)) continue;
+                    String name = type.name() + inherited.name().substring(base.name().length());
+                    boolean exists = functions.values().stream().anyMatch(f -> f.name().equals(name)
+                            && f.parameters().stream().map(Parameter::type).toList()
+                            .equals(inherited.parameters().stream().map(Parameter::type).toList()));
+                    if (!exists) functions.put(name + "#inherited-" + functions.size(),
+                            new FunctionDeclaration(1, inherited.sourceSpan(), inherited.returnType(), name,
+                                    inherited.parameters(), inherited.body()));
+                }
+            }
         }
         if (sourceLanguage == Language.JAVA) for (ClassDeclaration type : program.classes()) {
             for (ConstructorDeclaration constructor : type.constructors()) {
@@ -156,6 +174,22 @@ public final class FunctionCallAnalyzer {
                             Language source, Language target, List<Diagnostic> diagnostics) {
         for (Statement statement : block.statements()) {
             if (statement instanceof BlockStatement nested) visitBlock(nested, functions, childLocals(nested, locals), source, target, diagnostics);
+            else if (statement instanceof TryStatement attempt) {
+                if (source != Language.JAVA || target != Language.CPP) {
+                    diagnostics.add(Diagnostic.at(Severity.ERROR, "CB-JAVA-EXCEPTIONS-TARGET",
+                            "The supported Java exception mapping requires C++.", attempt.sourceSpan()));
+                }
+                visitScopedStatement(attempt.body(), functions, locals, source, target, diagnostics);
+                for (TryStatement.Catch handler : attempt.catches()) {
+                    Map<String, String> scope = new HashMap<>(locals);
+                    scope.put(handler.name(), "exception");
+                    visitScopedStatement(handler.body(), functions, scope, source, target, diagnostics);
+                }
+            } else if (statement instanceof ThrowStatement thrown) {
+                if (source != Language.JAVA || target != Language.CPP)
+                    diagnostics.add(Diagnostic.at(Severity.ERROR, "CB-JAVA-EXCEPTIONS-TARGET",
+                            "The supported Java exception mapping requires C++.", thrown.sourceSpan()));
+            }
             else if (statement instanceof VariableDeclaration variable) variable.initializer().ifPresent(value -> {
                 visitExpression(value, functions, locals, source, target, diagnostics);
                 checkCallValueCompatibility(normalize(variable.type()), value, functions, locals, source, target, diagnostics, "initializer");
@@ -244,6 +278,30 @@ public final class FunctionCallAnalyzer {
                         name.sourceSpan(), diagnostics);
             }
         } else if (expression instanceof CallExpression call) {
+            if (call.callee().startsWith("__codebridge_new_")) {
+                if (source != Language.JAVA || target != Language.CPP || !call.arguments().isEmpty())
+                    error("CB-JAVA-HIERARCHY-TARGET", "Hierarchy objects require the C++ target and a no-argument constructor.", call, diagnostics);
+                return;
+            }
+            if (call.callee().startsWith("__codebridge_list_")) {
+                if (source != Language.JAVA || target != Language.CPP) {
+                    error("CB-JAVA-LIST-TARGET", "Integer lists currently require the C++ target.", call, diagnostics);
+                    return;
+                }
+                if (call.callee().equals("__codebridge_list_create")) return;
+                int expected = Set.of("__codebridge_list_add", "__codebridge_list_get").contains(call.callee()) ? 2 : 1;
+                if (call.arguments().size() != expected || !typeOf(call.arguments().getFirst(), locals, functions).equals("__codebridge_int_list")) {
+                    error("CB-JAVA-LIST-ARGUMENT", "Invalid integer list operation.", call, diagnostics);
+                    return;
+                }
+                for (int i = 1; i < call.arguments().size(); i++) {
+                    visitExpression(call.arguments().get(i), functions, locals, source, target, diagnostics);
+                    if (!typeOf(call.arguments().get(i), locals, functions).equals("int"))
+                        errorAt("CB-JAVA-LIST-ARGUMENT", "Integer list operations require int values and indexes.",
+                                call.arguments().get(i).sourceSpan(), diagnostics);
+                }
+                return;
+            }
             if (call.callee().equals("__codebridge_array_length")) {
                 if (source != Language.JAVA || target != Language.CPP) {
                     error("CB-JAVA-ARRAY-LENGTH-TARGET-UNSUPPORTED",
@@ -673,6 +731,8 @@ boolean puts = call.callee().equals("puts");
         } else if (expression instanceof AssignmentExpression assignment) return typeOf(assignment.target(), locals, functions);
         else if (expression instanceof UpdateExpression update) return typeOf(update.target(), locals, functions);
         else if (expression instanceof CallExpression call) {
+            if (Set.of("__codebridge_list_get", "__codebridge_list_size").contains(call.callee())) return "int";
+            if (Set.of("__codebridge_list_add", "__codebridge_list_empty").contains(call.callee())) return "bool";
             if (call.callee().equals("__codebridge_array_length")) return "int";
             if (call.callee().equals("Math.abs") && call.arguments().size() == 1) {
                 String argument = typeOf(call.arguments().getFirst(), locals, functions);
@@ -758,7 +818,7 @@ boolean puts = call.callee().equals("puts");
                 && source != Language.JAVA && target != Language.JAVA;
     }
 
-    private String normalize(String type) { if (type.endsWith("[]")) return normalize(type.substring(0, type.length() - 2)) + "[]"; return switch (type) { case "_Bool", "boolean" -> "bool"; case "c-long" -> "long"; case "String" -> "string"; default -> type; }; }
+    private String normalize(String type) { if (type.startsWith("__codebridge_ref_")) return type.substring("__codebridge_ref_".length()); if (type.endsWith("[]")) return normalize(type.substring(0, type.length() - 2)) + "[]"; return switch (type) { case "_Bool", "boolean" -> "bool"; case "c-long" -> "long"; case "String" -> "string"; default -> type; }; }
     private void errorAt(String code, String message, com.tascode.codebridge.diagnostic.SourceSpan span,
                          List<Diagnostic> diagnostics) {
         diagnostics.add(Diagnostic.at(Severity.ERROR, code, message, span));

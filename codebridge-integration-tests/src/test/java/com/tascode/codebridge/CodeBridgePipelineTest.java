@@ -690,7 +690,7 @@ class CodeBridgePipelineTest {
         assertTrue(result.output().orElseThrow().contains("class Child implements Runnable; interface Action; enum Color"));
     }
     @Test void javaAndCppExceptionSyntaxHaveExplicitDiagnostics() {
-        var javaResult = convert(Language.JAVA, Language.CPP, "class Example { public static int value() { try { return 1; } catch (Exception e) { return 0; } } }");
+        var javaResult = convert(Language.JAVA, Language.CPP, "class Example { public static int value() { try { return 1; } finally { System.out.println(0); } } }");
         assertFalse(javaResult.successful());
         assertEquals("CB-JAVA-EXCEPTIONS-UNSUPPORTED", javaResult.diagnostics().getFirst().code());
 

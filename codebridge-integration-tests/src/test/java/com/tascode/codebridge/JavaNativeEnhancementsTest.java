@@ -113,6 +113,99 @@ class JavaNativeEnhancementsTest {
         compareWhenAvailable(source, Language.CPP, output, "");
     }
 
+    @Test void runtimeExceptionHierarchyToCpp() {
+        String source = """
+                public class Main {
+                    public static void main(String[] args) {
+                        try {
+                            throw new IllegalArgumentException("bad input");
+                        } catch (IllegalStateException e) {
+                            System.out.println("state");
+                        } catch (RuntimeException e) {
+                            System.out.println("runtime");
+                        }
+                    }
+                }
+                """;
+        var result = CodeBridge.createPipeline().convert(Language.JAVA, Language.CPP, source);
+        assertTrue(result.successful(), result.diagnostics().toString());
+        String output = result.output().orElseThrow();
+        assertTrue(output.contains("catch (const CodeBridgeJavaRuntimeException&"), output);
+        assertCompiles(Language.CPP, output);
+        compareWhenAvailable(source, Language.CPP, output, "");
+        var c = CodeBridge.createPipeline().convert(Language.JAVA, Language.C, source);
+        assertFalse(c.successful());
+        assertTrue(c.diagnostics().stream().anyMatch(d -> d.code().equals("CB-JAVA-EXCEPTIONS-TARGET")));
+    }
+
+    @Test void integerListsToCpp() {
+        String source = """
+                import java.util.List;
+                import java.util.ArrayList;
+                public class Main {
+                    public static void main(String[] args) {
+                        List<Integer> values = new ArrayList<>();
+                        values.add(7);
+                        values.add(9);
+                        int first = values.get(0);
+                        System.out.println(first);
+                        System.out.println(values.size());
+                        try {
+                            int missing = values.get(5);
+                        } catch (IndexOutOfBoundsException e) {
+                            System.out.println("out of bounds");
+                        }
+                    }
+                }
+                """;
+        var result = CodeBridge.createPipeline().convert(Language.JAVA, Language.CPP, source);
+        assertTrue(result.successful(), result.diagnostics().toString());
+        String output = result.output().orElseThrow();
+        assertTrue(output.contains("vector<int>"), output);
+        assertCompiles(Language.CPP, output);
+        compareWhenAvailable(source, Language.CPP, output, "");
+        var c = CodeBridge.createPipeline().convert(Language.JAVA, Language.C, source);
+        assertFalse(c.successful());
+    }
+
+    @Test void rejectsEscapingIntegerList() {
+        var result = CodeBridge.createPipeline().convert(Language.JAVA, Language.CPP, """
+                import java.util.List;
+                import java.util.ArrayList;
+                public class Main {
+                    public static void main(String[] args) {
+                        List<Integer> values = new ArrayList<>();
+                        List<Integer> alias = values;
+                    }
+                }
+                """);
+        assertFalse(result.successful());
+        assertTrue(result.diagnostics().stream().anyMatch(d -> d.code().equals("CB-JAVA-LIST-UNSUPPORTED")));
+    }
+
+    @Test void localInterfaceAndAbstractClassDispatchToCpp() {
+        String source = """
+                interface Shape { int value(); }
+                abstract class Base implements Shape { public abstract int value(); }
+                public class Main extends Base {
+                    @Override public int value() { return 42; }
+                    public static void main(String[] args) {
+                        Shape shape = new Main();
+                        Base base = new Main();
+                        System.out.println(shape.value());
+                        System.out.println(base.value());
+                    }
+                }
+                """;
+        var result = CodeBridge.createPipeline().convert(Language.JAVA, Language.CPP, source);
+        assertTrue(result.successful(), result.diagnostics().toString());
+        String output = result.output().orElseThrow();
+        assertTrue(output.contains("virtual int value()"), output);
+        assertTrue(output.contains("shape->value()"), output);
+        assertCompiles(Language.CPP, output);
+        compareWhenAvailable(source, Language.CPP, output, "");
+    }
+
     private void assertCompiles(Language language, String source) {
         var result = new CompilerValidationService().validate(language, source);
         Assumptions.assumeTrue(result.status() != ValidationStatus.COMPILER_UNAVAILABLE, "Compiler unavailable");

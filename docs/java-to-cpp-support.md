@@ -4,6 +4,14 @@ CodeBridge currently translates a deliberately restricted Java subset into C++ t
 
 ## Implemented
 
+### Additional bounded Java-to-C++ support
+
+- Local `List<Integer>` / `ArrayList<Integer>` created empty support `add`, `size`, `isEmpty`, and `get` assigned to an `int` local. References cannot escape or be aliased. Other element types, collection APIs and null elements are not supported by this path.
+- Local, stateless top-level class/interface hierarchies support primitive instance methods, abstract methods, overriding and virtual dispatch through local references. Construction is limited to implicit no-argument constructors. Fields, explicit constructors, generic hierarchies, default interface methods and general reference values in this path remain restricted.
+- A restricted `try/catch` path maps selected Java runtime exception types and literal-message throws to a C++ exception hierarchy. `finally`, try-with-resources, custom exceptions and declared throws remain unsupported.
+
+These paths have conversion and compilation regression tests. Runtime comparison depends on the Docker sandbox being available.
+
 | Java construct | Current handling |
 |---|---|
 | Top-level type | One simple top-level class. Primitive instance fields with optional literal initializers convert to a C++ class; uninitialized fields use value initialization to preserve Java defaults. Primitive static fields with literal initializers remain translation-unit globals; `final` maps to `const`. Static methods are emitted as free functions. Instance methods with primitive or non-null String parameters/return types and supported IR bodies are emitted as C++ class methods; public/private/protected access is retained. The class must be public. |
@@ -36,9 +44,11 @@ Generated C++ places `using namespace std;` after its include directives and use
 
 ## Explicitly unsupported or restricted
 
-- Packages, imports other than the narrow `java.util.Scanner` console-input case, multiple top-level declarations, annotations, records, sealed declarations, native methods, and arbitrary modifiers.
+The restrictions below describe the general and single-class paths. The separate closed-hierarchy and integer-list paths above are narrow exceptions.
+
+- Packages, imports outside the documented Scanner and integer-list cases, general multiple top-level declarations, annotations, records, sealed declarations, native methods, and arbitrary modifiers.
 - Object behavior remains restricted: local no-argument construction of the supported class is lowered to a separate stack object. Explicit public/protected/private constructors accept primitive parameters and assignments of matching parameters to mutable primitive fields (this.field = parameter). Int fields also accept side-effect-free expressions using int parameters, integer literals, parentheses and +, - or *. Java overflow and C++ signed overflow differ, so keep these expressions in range. Other constructor bodies, delegation, throws clauses, and package-private constructors are diagnosed. Object aliasing/copying, object-valued parameters or returns, private/protected field access from outside the class, bare `this`, `super`, inheritance, interfaces, dynamic dispatch, nested classes, and non-literal field initializers are unsupported. Instance methods can read/write primitive fields and call same-class methods using unqualified names or `this.member`; basic `System.out` output is supported, while other Java library calls are not. C++ stack lifetime replaces JVM garbage collection only for this isolated local-object subset.
-- Generics and collections; lambdas and method references; `var`; object allocation; `null`; switch statements/expressions; enhanced-for loops; exceptions; synchronization and threading.
+- General generics and collections; lambdas and method references; `var`; general object allocation; `null`; switch statements/expressions; enhanced-for loops; exception forms outside the restricted path above; synchronization and threading.
 - Java unsigned right shift (`>>>`) is rejected with `CB-JAVA-UNSIGNED-SHIFT-UNSUPPORTED`; the current IR has no explicit unsigned bit-width conversion model for preserving Java's fixed-width result.
 - Multidimensional arrays, `char[]`, and `String[]` without a fully explicit non-null literal initializer.
 - Arbitrary Java library APIs, reflection, annotations processors, serialization, streams, and JVM-specific behavior. String helpers model the documented subset only; Java UTF-16 behavior for arbitrary Unicode strings is not guaranteed by `std::string`.

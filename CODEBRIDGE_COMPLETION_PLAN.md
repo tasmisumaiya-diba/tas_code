@@ -1,5 +1,16 @@
 # CodeBridge Completion Plan and Repository Audit
 
+## Verified Java-to-C++ extension
+
+Added bounded lowering for local integer lists, selected runtime exception
+throws/catches, and closed stateless class/interface hierarchies with virtual
+dispatch. These are restricted subsets, with the exact limits documented in
+[Java-to-C++ support](docs/java-to-cpp-support.md). General collections,
+exception cleanup, stateful hierarchies and generic inheritance remain open.
+
+The full offline Maven suite passed with Clang verification required.
+The integration module reported 243 tests, zero failures, errors or skips.
+
 **Audit date:** 2026-11-04  
 **Scope:** Read-only technical audit plus this document. No implementation files were changed for this audit. Existing uncommitted repository changes were present and were left untouched.
 

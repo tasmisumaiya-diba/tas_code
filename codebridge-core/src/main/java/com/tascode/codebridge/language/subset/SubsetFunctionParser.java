@@ -39,7 +39,44 @@ public final class SubsetFunctionParser implements LanguageParser {
         expect("}");
         return new BlockStatement(V,span(start,previous()),ss);
     }
-    private Statement statement(){if(matchId("break")){Token start=previous();if(loopDepth==0)throw fail("break is only valid inside a loop",start);expect(";");return new BreakStatement(V,span(start,previous()));}if(matchId("continue")){Token start=previous();if(loopDepth==0)throw fail("continue is only valid inside a loop",start);expect(";");return new ContinueStatement(V,span(start,previous()));}if(matchId("for"))return forStatement(previous());if(matchId("do"))return doWhileStatement(previous());if(matchId("if")){Token start=previous();expect("(");Expression condition=expression();expect(")");Statement thenBranch=statement();Optional<Statement> elseBranch=matchId("else")?Optional.of(statement()):Optional.empty();return new IfStatement(V,span(start,previous()),condition,thenBranch,elseBranch);}if(matchId("while")){Token start=previous();expect("(");Expression condition=expression();expect(")");Statement body=loopBody();return new WhileStatement(V,span(start,previous()),condition,body);}if(check("{"))return block(); if(matchId("return")){Token s=previous();Optional<Expression> e=check(";")?Optional.empty():Optional.of(expression());expect(";");return new ReturnStatement(V,span(s,previous()),e);} if(isType(peek().text)){Token t=advance();return variableOrArrayDeclaration(t);}Expression e=expression();expect(";");return new ExpressionStatement(V,e.sourceSpan(),e);}
+    private Statement statement(){if(language==Language.JAVA&&matchId("try"))return javaTry(previous());if(language==Language.JAVA&&matchId("throw"))return javaThrow(previous());if(matchId("break")){Token start=previous();if(loopDepth==0)throw fail("break is only valid inside a loop",start);expect(";");return new BreakStatement(V,span(start,previous()));}if(matchId("continue")){Token start=previous();if(loopDepth==0)throw fail("continue is only valid inside a loop",start);expect(";");return new ContinueStatement(V,span(start,previous()));}if(matchId("for"))return forStatement(previous());if(matchId("do"))return doWhileStatement(previous());if(matchId("if")){Token start=previous();expect("(");Expression condition=expression();expect(")");Statement thenBranch=statement();Optional<Statement> elseBranch=matchId("else")?Optional.of(statement()):Optional.empty();return new IfStatement(V,span(start,previous()),condition,thenBranch,elseBranch);}if(matchId("while")){Token start=previous();expect("(");Expression condition=expression();expect(")");Statement body=loopBody();return new WhileStatement(V,span(start,previous()),condition,body);}if(check("{"))return block(); if(matchId("return")){Token s=previous();Optional<Expression> e=check(";")?Optional.empty():Optional.of(expression());expect(";");return new ReturnStatement(V,span(s,previous()),e);} if(isType(peek().text)){Token t=advance();return variableOrArrayDeclaration(t);}Expression e=expression();expect(";");return new ExpressionStatement(V,e.sourceSpan(),e);}
+    private static final java.util.Set<String> JAVA_EXCEPTIONS = java.util.Set.of(
+            "Exception", "RuntimeException", "IllegalArgumentException", "IllegalStateException", "IndexOutOfBoundsException");
+
+    private Statement javaThrow(Token start) {
+        expect("new");
+        Token type = expect(Kind.ID, "expected supported Java exception type");
+        if (!JAVA_EXCEPTIONS.contains(type.text)) throw fail("Unsupported Java exception type.", type);
+        expect("(");
+        Expression message = expression();
+        if (!(message instanceof LiteralExpression literal) || !(literal.value() instanceof String))
+            throw fail("Java exception messages must be string literals.", type);
+        expect(")");
+        expect(";");
+        SourceSpan location = span(start, previous());
+        return new ThrowStatement(V, location, new CallExpression(V, location,
+                "__codebridge_java_exception_" + type.text, List.of(message)));
+    }
+
+    private Statement javaTry(Token start) {
+        BlockStatement body = block();
+        List<TryStatement.Catch> catches = new ArrayList<>();
+        while (matchId("catch")) {
+            Token catchStart = previous();
+            expect("(");
+            Token type = expect(Kind.ID, "expected supported Java exception type");
+            if (!JAVA_EXCEPTIONS.contains(type.text)) throw fail("Unsupported Java catch type.", type);
+            Token name = expect(Kind.ID, "expected catch variable");
+            expect(")");
+            BlockStatement handler = block();
+            SourceSpan location = span(catchStart, previous());
+            catches.add(new TryStatement.Catch(V, location,
+                    List.of(new NamedType(V, type.span(), type.text, NamedType.Kind.LIBRARY,
+                            Optional.empty(), List.of())), name.text, handler));
+        }
+        if (catches.isEmpty()) throw fail("Java try requires a supported catch clause.", start);
+        return new TryStatement(V, span(start, previous()), List.of(), body, catches, Optional.empty());
+    }
     private Statement variableOrArrayDeclaration(Token type){
         List<Statement> declarations=variableDeclarations(type);
         if(declarations.size()==1)return declarations.getFirst();

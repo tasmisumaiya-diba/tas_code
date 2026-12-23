@@ -18,5 +18,8 @@ classes
 fields
 methods
 constructors
+inheritance
+exceptions
+integer-lists
 records
 scalar-conversions

@@ -26,7 +26,7 @@ public final class JavaParser implements LanguageParser {
             new UnsupportedJavaSyntax(Pattern.compile("\\b(?:this|super)\\b"), "CB-JAVA-INSTANCE-REFERENCE-UNSUPPORTED", "Java this/super references require object state and dispatch semantics that the function IR does not represent."),
             new UnsupportedJavaSyntax(Pattern.compile("->"), "CB-JAVA-LAMBDA-UNSUPPORTED", "Java lambda expressions cannot be represented in the current function IR."),
             new UnsupportedJavaSyntax(Pattern.compile("::"), "CB-JAVA-METHOD-REFERENCE-UNSUPPORTED", "Java method references cannot be represented in the current function IR."),
-            new UnsupportedJavaSyntax(Pattern.compile("\\bnew\\s+(?!byte\\b|short\\b|int\\b|long\\b|float\\b|double\\b|char\\b|boolean\\b|String\\b|java\\.lang\\.String\\b)[A-Za-z_$]"), "CB-JAVA-OBJECT-CREATION-UNSUPPORTED", "Java object and array creation are outside the supported subset; use supported fixed-size array declarations."),
+            new UnsupportedJavaSyntax(Pattern.compile("\\bnew\\s+(?!byte\\b|short\\b|int\\b|long\\b|float\\b|double\\b|char\\b|boolean\\b|String\\b|java\\.lang\\.String\\b|IllegalArgumentException\\b|IllegalStateException\\b|RuntimeException\\b)[A-Za-z_$]"), "CB-JAVA-OBJECT-CREATION-UNSUPPORTED", "Java object and array creation are outside the supported subset; use supported fixed-size array declarations."),
             new UnsupportedJavaSyntax(Pattern.compile("\\bchar\\s*\\[\\s*\\]"), "CB-JAVA-ARRAY-ELEMENT-UNSUPPORTED", "Java char arrays use UTF-16 elements and cannot be represented by the current C++ char-array mapping."),
             new UnsupportedJavaSyntax(Pattern.compile("\\bnull\\b"), "CB-JAVA-NULL-UNSUPPORTED", "Java null references have no supported C++ representation in this subset."),
             new UnsupportedJavaSyntax(Pattern.compile("\\bvar\\b"), "CB-JAVA-VAR-UNSUPPORTED", "Java local-variable type inference is outside the supported subset; declare the variable type explicitly."),
@@ -48,12 +48,20 @@ public final class JavaParser implements LanguageParser {
         String originalSource = source;
         JavaAstFrontend.Result frontendResult = frontend.parse(source);
         if (frontendResult.model().isEmpty()) return new ParseResult(null, frontendResult.diagnostics());
+        JavaFrontendModel model = frontendResult.model().orElseThrow();
+        if (model.types().size() > 1 && model.types().stream().anyMatch(t ->
+                t.superclass().isPresent() || !t.interfaces().isEmpty())) {
+            return lowerLocalHierarchy(source, model, frontendResult.diagnostics());
+        }
         ScannerLowering scannerLowering = lowerScannerInput(source, frontendResult.model().orElseThrow());
         if (!scannerLowering.diagnostics().isEmpty()) return new ParseResult(null, scannerLowering.diagnostics());
         source = scannerLowering.source();
         FieldExtraction fieldExtraction = extractPrimitiveStaticFields(source, frontendResult.model().orElseThrow());
         if (!fieldExtraction.diagnostics().isEmpty()) return new ParseResult(null, fieldExtraction.diagnostics());
         source = fieldExtraction.source();
+        var lists = JavaIntegerListLowering.lower(source, maskCommentsAndLiterals(source), frontendResult.model().orElseThrow());
+        if (!lists.diagnostics().isEmpty()) return new ParseResult(null, lists.diagnostics());
+        source = lists.source();
         String className = frontendResult.model().orElseThrow().types().getFirst().name();
         source = normalizeClassQualifiedStaticAccess(source, className, frontendResult.model().orElseThrow());
         source = normalizeThisQualifiedMembers(source);
@@ -111,9 +119,9 @@ public final class JavaParser implements LanguageParser {
         Matcher synchronizedMethod = Pattern.compile("\\bsynchronized\\b").matcher(syntax);
         if (synchronizedMethod.find()) return new ParseResult(null, List.of(Diagnostic.at(Severity.ERROR, "CB-JAVA-THREADING-UNSUPPORTED",
                 "Synchronized Java code is outside the supported subset because thread-safety semantics cannot be preserved.", location(source, synchronizedMethod.start()))));
-        Matcher exception = EXCEPTION_SYNTAX.matcher(maskCommentsAndLiterals(source));
+        Matcher exception = Pattern.compile("\\b(?:finally|throws)\\b|\\btry\\s*\\(").matcher(maskCommentsAndLiterals(source));
         if (exception.find()) return new ParseResult(null, List.of(Diagnostic.at(Severity.ERROR, "CB-JAVA-EXCEPTIONS-UNSUPPORTED",
-                "Java try/catch/throw is outside the currently supported subset.", location(source, exception.start()))));
+                "Finally, resource cleanup and throws declarations are outside the supported exception subset.", location(source, exception.start()))));
         Matcher enumHeader = ENUM_HEADER.matcher(syntax);
         if (enumHeader.find()) return new ParseResult(null, List.of(Diagnostic.at(Severity.ERROR, "CB-JAVA-ENUMS-UNSUPPORTED",
                 "Java enums are outside the supported static-function subset.", location(source, enumHeader.start()))));
@@ -123,7 +131,7 @@ public final class JavaParser implements LanguageParser {
         try {
             String normalized = normalizeBooleanTypes(normalizeJavaEntryPoint(extractAndNormalizeClass(source)));
             ParseResult result = new SubsetFunctionParser(Language.JAVA,
-                    java.util.Set.of(frontendResult.model().orElseThrow().types().getFirst().name())).parse(normalized);
+                    java.util.Set.of(frontendResult.model().orElseThrow().types().getFirst().name(), "__codebridge_int_list")).parse(normalized);
             if (result.successful() && result.root() instanceof com.tascode.codebridge.ir.Program program) {
                 var lowered = attachInstanceMethods(program, fieldExtraction, originalSource, frontendResult.model().orElseThrow());
                 if (!lowered.diagnostics().isEmpty()) return new ParseResult(null, lowered.diagnostics());
@@ -139,6 +147,120 @@ public final class JavaParser implements LanguageParser {
             return new ParseResult(null, List.of(Diagnostic.at(Severity.ERROR, failure.code,
                     failure.getMessage(), failure.location)));
         }
+    }
+
+    /** Lower a closed hierarchy of stateless classes and interfaces using shared object references. */
+    private ParseResult lowerLocalHierarchy(String source, JavaFrontendModel model, List<Diagnostic> semanticDiagnostics) {
+        try {
+            if (model.packageName().isPresent() || !model.imports().isEmpty())
+                throw new IllegalArgumentException("Local hierarchies cannot use packages or imports yet.");
+            var byName = new java.util.LinkedHashMap<String, JavaFrontendModel.TypeModel>();
+            model.types().forEach(t -> byName.put(t.name(), t));
+            var ordered = new java.util.ArrayList<JavaFrontendModel.TypeModel>();
+            for (var type : model.types()) orderHierarchy(type, byName, new java.util.HashSet<>(), ordered);
+            var known = new java.util.HashSet<String>();
+            byName.keySet().forEach(name -> known.add("__codebridge_ref_" + name));
+            var classes = new java.util.ArrayList<com.tascode.codebridge.ir.ClassDeclaration>();
+            var functions = new java.util.ArrayList<com.tascode.codebridge.ir.FunctionDeclaration>();
+            var parser = new SubsetFunctionParser(Language.JAVA, known);
+            for (var type : ordered) {
+                if (!List.of("CLASS", "INTERFACE").contains(type.kind()) || !type.typeParameters().isEmpty()
+                        || !type.nestedTypes().isEmpty())
+                    throw new IllegalArgumentException("Only non-generic top-level classes and interfaces are supported.");
+                var methods = new java.util.ArrayList<com.tascode.codebridge.ir.MethodDeclaration>();
+                for (var member : type.members()) {
+                    if (!member.kind().equals("METHOD") || member.name().equals("<init>"))
+                        throw new IllegalArgumentException("Hierarchy fields and explicit constructors are not yet supported.");
+                    if (!member.typeParameters().isEmpty() || !member.thrownTypes().isEmpty())
+                        throw new IllegalArgumentException("Hierarchy methods require primitive signatures without throws clauses.");
+                    String raw = sourceSlice(source, member.sourceSpan());
+                    int open = raw.indexOf('('), close = raw.indexOf(')', open + 1);
+                    if (open < 0 || close < 0 || raw.substring(0, open).replace("@Override", "").contains("@"))
+                        throw new IllegalArgumentException("Only @Override is supported on hierarchy methods.");
+                    int brace = raw.indexOf('{', close);
+                    String body = brace < 0 ? "" : raw.substring(brace);
+                    if (member.modifiers().contains("static")) {
+                        if (!member.name().equals("main") || member.type().isEmpty()
+                                || !member.type().orElseThrow().name().equals("void")
+                                || member.parameterTypes().size() != 1 || member.parameterTypes().getFirst().arrayDimensions() != 1
+                                || !member.parameterTypes().getFirst().name().equals("String") || brace < 0)
+                            throw new IllegalArgumentException("Only the static main entry point is supported in a hierarchy.");
+                        body = normalizeHierarchyReferences(body, byName.keySet());
+                        String entry = normalizeJavaEntryPoint("void main" + raw.substring(open, close + 1) + " " + body);
+                        var parsed = parser.parse(normalizeBooleanTypes(entry));
+                        if (!parsed.successful()) throw new IllegalArgumentException("Unsupported main body in hierarchy: " + parsed.diagnostics());
+                        functions.addAll(((com.tascode.codebridge.ir.Program) parsed.root()).functions());
+                        continue;
+                    }
+                    if (member.type().isEmpty() || !hierarchyScalar(member.type().orElseThrow(), true)
+                            || member.parameterTypes().stream().anyMatch(t -> !hierarchyScalar(t, false))
+                            || member.modifiers().contains("private") || member.modifiers().contains("synchronized")
+                            || (type.kind().equals("INTERFACE") && member.hasBody()))
+                        throw new IllegalArgumentException("Only primitive virtual methods and abstract interface methods are supported.");
+                    if (Pattern.compile("\\b(?:this|super|new|null)\\b").matcher(maskCommentsAndLiterals(body)).find())
+                        throw new IllegalArgumentException("Hierarchy method bodies cannot use this, super, null or object creation yet.");
+                    String signature = member.type().orElseThrow().name() + " " + member.name() + raw.substring(open, close + 1);
+                    var parsed = parser.parse(normalizeBooleanTypes(signature + " " + (body.isEmpty() ? "{}" : body)));
+                    if (!parsed.successful()) throw new IllegalArgumentException("Unsupported hierarchy method body: " + member.name());
+                    var function = ((com.tascode.codebridge.ir.Program) parsed.root()).functions().getFirst();
+                    var modifiers = new java.util.HashSet<>(member.modifiers());
+                    if (type.kind().equals("INTERFACE")) { modifiers.add("public"); modifiers.add("abstract"); }
+                    methods.add(new com.tascode.codebridge.ir.MethodDeclaration(1, member.sourceSpan(), member.name(),
+                            new com.tascode.codebridge.ir.TypeReference(1, member.sourceSpan(), function.returnType()),
+                            function.parameters(), List.of(), List.of(), modifiers,
+                            member.hasBody() ? Optional.of(function.body()) : Optional.empty()));
+                }
+                var modifiers = new java.util.HashSet<>(type.modifiers());
+                modifiers.add("java-hierarchy");
+                classes.add(new com.tascode.codebridge.ir.ClassDeclaration(1, SourceSpan.point(1, 1), type.name(),
+                        type.kind().equals("INTERFACE") ? com.tascode.codebridge.ir.ClassDeclaration.Kind.INTERFACE
+                                : com.tascode.codebridge.ir.ClassDeclaration.Kind.CLASS,
+                        modifiers, "public", List.of(), type.superclass(), type.interfaces(), List.of(), List.of(), methods, List.of()));
+            }
+            if (functions.size() > 1) throw new IllegalArgumentException("Only one main method is supported.");
+            return new ParseResult(new com.tascode.codebridge.ir.Program(1, SourceSpan.point(1, 1), functions,
+                    List.of(), List.of(), List.of(), classes), List.of(), semanticDiagnostics);
+        } catch (IllegalArgumentException | ParseFailure failure) {
+            return new ParseResult(null, List.of(Diagnostic.at(Severity.ERROR, "CB-JAVA-HIERARCHY-UNSUPPORTED",
+                    failure.getMessage(), SourceSpan.point(1, 1))));
+        }
+    }
+
+    private boolean hierarchyScalar(com.tascode.codebridge.ir.TypeReference type, boolean allowVoid) {
+        return type.arrayDimensions() == 0 && type.typeArguments().isEmpty()
+                && (List.of("byte", "short", "int", "long", "float", "double", "char", "boolean").contains(type.name())
+                || allowVoid && type.name().equals("void"));
+    }
+
+    private void orderHierarchy(JavaFrontendModel.TypeModel type, java.util.Map<String, JavaFrontendModel.TypeModel> types,
+                                java.util.Set<String> visiting, List<JavaFrontendModel.TypeModel> ordered) {
+        if (ordered.contains(type)) return;
+        if (!visiting.add(type.name())) throw new IllegalArgumentException("Cyclic hierarchy.");
+        var bases = new java.util.ArrayList<>(type.interfaces());
+        type.superclass().ifPresent(bases::add);
+        for (var base : bases) {
+            var declaration = types.get(base.name());
+            if (declaration == null || !base.typeArguments().isEmpty())
+                throw new IllegalArgumentException("All base types must be declared in this source.");
+            orderHierarchy(declaration, types, visiting, ordered);
+        }
+        visiting.remove(type.name());
+        ordered.add(type);
+    }
+
+    private String normalizeHierarchyReferences(String body, java.util.Set<String> types) {
+        String syntax = maskCommentsAndLiterals(body);
+        String names = types.stream().map(Pattern::quote).collect(java.util.stream.Collectors.joining("|"));
+        Matcher declarations = Pattern.compile("\\b(" + names + ")\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*new\\s+("
+                + names + ")\\s*\\(\\s*\\)\\s*;").matcher(syntax);
+        var edits = new java.util.ArrayList<TextEdit>();
+        while (declarations.find()) edits.add(new TextEdit(declarations.start(), declarations.end(),
+                "__codebridge_ref_" + declarations.group(1) + " " + declarations.group(2)
+                        + " = __codebridge_new_" + declarations.group(3) + "();"));
+        String result = applyTextEdits(body, edits);
+        if (Pattern.compile("\\b(?:new|this|super|null)\\b").matcher(maskCommentsAndLiterals(result)).find())
+            throw new IllegalArgumentException("Hierarchy objects require local no-argument construction.");
+        return result;
     }
 
     /** Lowers the supported Scanner(System.in) primitive-token reads after javac validates Java syntax. */

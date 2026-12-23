@@ -61,6 +61,15 @@ public final class StandardLibraryCallRule implements ConversionRule {
     }
 
     private Statement rewriteStatement(Statement statement, RuleContext context, Map<String, String> locals) {
+        if (statement instanceof TryStatement attempt) {
+            return new TryStatement(attempt.irVersion(), attempt.sourceSpan(), attempt.resources(),
+                    (BlockStatement) rewriteStatement(attempt.body(), context, new HashMap<>(locals)),
+                    attempt.catches().stream().map(handler -> new TryStatement.Catch(handler.irVersion(), handler.sourceSpan(),
+                            handler.exceptionTypes(), handler.name(),
+                            (BlockStatement) rewriteStatement(handler.body(), context, new HashMap<>(locals)))).toList(),
+                    attempt.finallyBlock().map(body -> (BlockStatement) rewriteStatement(body, context, new HashMap<>(locals))));
+        }
+        if (statement instanceof ThrowStatement) return statement;
         if (statement instanceof BlockStatement block) {
             Map<String, String> scope = new HashMap<>(locals);
             List<Statement> children = new ArrayList<>();

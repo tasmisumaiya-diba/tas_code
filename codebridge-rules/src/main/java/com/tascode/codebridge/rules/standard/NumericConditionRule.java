@@ -46,7 +46,8 @@ public final class NumericConditionRule implements ConversionRule {
         }
         if (statement instanceof ArrayDeclaration array) {
             variables.put(array.name(), normalize(array.elementType()) + "[]");
-            return new ArrayDeclaration(array.irVersion(), array.sourceSpan(), array.elementType(), array.name(), rewriteExpression(array.size(), variables));
+            return new ArrayDeclaration(array.irVersion(), array.sourceSpan(), array.elementType(), array.name(),
+                    rewriteExpression(array.size(), variables), array.zeroInitialize(), array.kind());
         }
         if (statement instanceof ReturnStatement returned) return new ReturnStatement(returned.irVersion(), returned.sourceSpan(), returned.value().map(value -> rewriteExpression(value, variables)));
         if (statement instanceof ExpressionStatement expression) return new ExpressionStatement(expression.irVersion(), expression.sourceSpan(), rewriteExpression(expression.expression(), variables));

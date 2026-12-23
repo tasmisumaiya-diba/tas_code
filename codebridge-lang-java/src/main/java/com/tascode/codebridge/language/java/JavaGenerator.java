@@ -117,6 +117,10 @@ public final class JavaGenerator implements LanguageGenerator {
         return switch (type) { case "bool", "_Bool" -> "boolean"; case "c-long" -> "long"; case "string", "String" -> "String"; default -> type; };
     }
 
+    private boolean isPrimitive(String type) {
+        return java.util.Set.of("boolean", "bool", "_Bool", "byte", "char", "short", "int", "long", "c-long", "float", "double").contains(type);
+    }
+
     private String javaAccess(java.util.Set<String> modifiers) {
         if (modifiers.contains("private")) return "private";
         if (modifiers.contains("protected")) return "protected";
@@ -136,6 +140,21 @@ public final class JavaGenerator implements LanguageGenerator {
         for (int i = 0; i < statements.size(); i++) {
             Statement current = statements.get(i);
             if (javaEntryPoint && i == statements.size() - 1 && isZeroReturn(current)) continue;
+            if (current instanceof VariableDeclaration first && first.initializer().isEmpty() && isPrimitive(first.type())) {
+                int end = i;
+                while (end + 1 < statements.size() && statements.get(end + 1) instanceof VariableDeclaration next
+                        && next.initializer().isEmpty() && next.type().equals(first.type())) end++;
+                if (end > i && allAssignedBeforeRead(statements, end + 1, i, end, first.type())) {
+                    out.append("    ".repeat(depth + 1)).append(javaType(first.type())).append(' ');
+                    for (int j = i; j <= end; j++) {
+                        if (j > i) out.append(", ");
+                        out.append(((VariableDeclaration) statements.get(j)).name());
+                    }
+                    out.append(";\n");
+                    i = end;
+                    continue;
+                }
+            }
             if (current instanceof VariableDeclaration variable && localScannerForMain.get()
                     && isDefaultInitializer(variable) && i + 1 < statements.size()) {
                 CallExpression read = inputAssignment(statements.get(i + 1), variable.name());
@@ -147,6 +166,12 @@ public final class JavaGenerator implements LanguageGenerator {
                     i++;
                     continue;
                 }
+            }
+            if (current instanceof VariableDeclaration variable && variable.initializer().isEmpty()
+                    && isPrimitive(variable.type()) && canOmitPrimitiveDefault(statements, i + 1, variable.name())) {
+                out.append("    ".repeat(depth + 1)).append(javaType(variable.type())).append(' ')
+                        .append(variable.name()).append(";\n");
+                continue;
             }
             if (current instanceof VariableDeclaration variable && isDefaultInitializer(variable)
                     && findDeferredInputAssignment(statements, i, variable.name()) >= 0) {
@@ -432,6 +457,118 @@ public final class JavaGenerator implements LanguageGenerator {
             statement(out, loop.body(), depth, javaEntryPoint);
         } else throw new UnsupportedOperationException("Unsupported Java statement node: " + statement.getClass().getSimpleName());
     }
+
+    /** Leaves a local uninitialized when the following Java control flow assigns it before every read. */
+    private boolean canOmitPrimitiveDefault(List<Statement> following, int start, String name) {
+        return analyzeFollowing(following, start, name, false).valid();
+    }
+
+    private boolean allAssignedBeforeRead(List<Statement> statements, int followingStart,
+                                          int declarationStart, int declarationEnd, String type) {
+        for (int i = declarationStart; i <= declarationEnd; i++) {
+            VariableDeclaration variable = (VariableDeclaration) statements.get(i);
+            if (!variable.type().equals(type) || !canOmitPrimitiveDefault(statements, followingStart, variable.name())) return false;
+        }
+        return true;
+    }
+
+    private AssignmentFlow analyzeFollowing(List<Statement> statements, int start, String name, boolean assigned) {
+        boolean current = assigned;
+        for (int i = start; i < statements.size(); i++) {
+            AssignmentFlow flow = analyzeStatement(statements.get(i), name, current);
+            if (!flow.valid()) return flow;
+            current = flow.assigned();
+        }
+        return new AssignmentFlow(true, current);
+    }
+
+    private AssignmentFlow analyzeStatement(Statement statement, String name, boolean assigned) {
+        if (statement instanceof BlockStatement block) return analyzeFollowing(block.statements(), 0, name, assigned);
+        if (statement instanceof VariableDeclaration variable) {
+            if (variable.name().equals(name)) return new AssignmentFlow(false, assigned);
+            return variable.initializer().map(value -> analyzeExpression(value, name, assigned))
+                    .orElseGet(() -> new AssignmentFlow(true, assigned));
+        }
+        if (statement instanceof ArrayDeclaration array) return analyzeExpression(array.size(), name, assigned);
+        if (statement instanceof ExpressionStatement expression) return analyzeExpression(expression.expression(), name, assigned);
+        if (statement instanceof ReturnStatement returned) return returned.value()
+                .map(value -> analyzeExpression(value, name, assigned)).orElseGet(() -> new AssignmentFlow(true, assigned));
+        if (statement instanceof IfStatement conditional) {
+            AssignmentFlow condition = analyzeExpression(conditional.condition(), name, assigned);
+            if (!condition.valid()) return condition;
+            AssignmentFlow thenFlow = analyzeStatement(conditional.thenBranch(), name, condition.assigned());
+            AssignmentFlow elseFlow = conditional.elseBranch()
+                    .map(branch -> analyzeStatement(branch, name, condition.assigned()))
+                    .orElse(new AssignmentFlow(true, condition.assigned()));
+            return new AssignmentFlow(thenFlow.valid() && elseFlow.valid(), thenFlow.assigned() && elseFlow.assigned());
+        }
+        if (statement instanceof ForStatement loop) {
+            AssignmentFlow beforeLoop = loop.initializer().map(initializer -> analyzeStatement(initializer, name, assigned))
+                    .orElse(new AssignmentFlow(true, assigned));
+            if (!beforeLoop.valid()) return beforeLoop;
+            AssignmentFlow condition = loop.condition().map(value -> analyzeExpression(value, name, beforeLoop.assigned()))
+                    .orElse(beforeLoop);
+            if (!condition.valid()) return condition;
+            AssignmentFlow body = analyzeStatement(loop.body(), name, condition.assigned());
+            if (!body.valid()) return body;
+            AssignmentFlow update = loop.update().map(value -> analyzeExpression(value, name, body.assigned()))
+                    .orElse(body);
+            return new AssignmentFlow(update.valid(), condition.assigned()); // the loop may run zero times
+        }
+        if (statement instanceof WhileStatement loop) {
+            AssignmentFlow condition = analyzeExpression(loop.condition(), name, assigned);
+            if (!condition.valid()) return condition;
+            AssignmentFlow body = analyzeStatement(loop.body(), name, condition.assigned());
+            return new AssignmentFlow(body.valid(), assigned); // the loop may run zero times
+        }
+        if (statement instanceof DoWhileStatement loop) {
+            AssignmentFlow body = analyzeStatement(loop.body(), name, assigned);
+            return body.valid() ? analyzeExpression(loop.condition(), name, body.assigned()) : body;
+        }
+        if (referencesName(statement, name)) return new AssignmentFlow(false, assigned);
+        return new AssignmentFlow(true, assigned);
+    }
+
+    private AssignmentFlow analyzeExpression(Expression expression, String name, boolean assigned) {
+        if (expression instanceof NameExpression reference)
+            return new AssignmentFlow(!reference.name().equals(name) || assigned, assigned);
+        if (expression instanceof AssignmentExpression assignment) {
+            if (assignment.target() instanceof NameExpression target && target.name().equals(name)
+                    && assignment.value() instanceof CallExpression read
+                    && localScannerForMain.get() && !read.callee().equals("__codebridge_read_char")
+                    && read.callee().startsWith("__codebridge_read_")
+                    && read.arguments().size() == 1 && read.arguments().getFirst() instanceof NameExpression destination
+                    && destination.name().equals(name)) return new AssignmentFlow(true, true);
+            AssignmentFlow value = analyzeExpression(assignment.value(), name, assigned);
+            if (!value.valid()) return value;
+            if (assignment.target() instanceof NameExpression target && target.name().equals(name))
+                return new AssignmentFlow(true, true);
+            return analyzeExpression(assignment.target(), name, value.assigned());
+        }
+        if (expression instanceof BinaryExpression binary) {
+            AssignmentFlow left = analyzeExpression(binary.left(), name, assigned);
+            return left.valid() ? analyzeExpression(binary.right(), name, left.assigned()) : left;
+        }
+        if (expression instanceof UnaryExpression unary) return analyzeExpression(unary.operand(), name, assigned);
+        if (expression instanceof UpdateExpression update)
+            return new AssignmentFlow(!update.target().name().equals(name) || assigned, assigned);
+        if (expression instanceof ArrayAccessExpression access) {
+            AssignmentFlow array = analyzeExpression(access.array(), name, assigned);
+            return array.valid() ? analyzeExpression(access.index(), name, array.assigned()) : array;
+        }
+        if (expression instanceof CallExpression call) {
+            boolean current = assigned;
+            for (Expression argument : call.arguments()) {
+                AssignmentFlow flow = analyzeExpression(argument, name, current);
+                if (!flow.valid()) return flow;
+                current = flow.assigned();
+            }
+            return new AssignmentFlow(true, current);
+        }
+        return new AssignmentFlow(true, assigned);
+    }
+
+    private record AssignmentFlow(boolean valid, boolean assigned) { }
 
     private void statementExpression(StringBuilder out, Expression expression) {
         if (expression instanceof AssignmentExpression assignment) {

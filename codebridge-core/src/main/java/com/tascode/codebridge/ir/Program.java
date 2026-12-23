@@ -28,7 +28,10 @@ public record Program(int irVersion, SourceSpan sourceSpan, List<FunctionDeclara
         globals = List.copyOf(Objects.requireNonNull(globals));
         enums = List.copyOf(Objects.requireNonNull(enums));
         classes = List.copyOf(Objects.requireNonNull(classes));
-        includes.forEach(header -> { if (!header.matches("[A-Za-z0-9_.]+")) throw new IllegalArgumentException("Invalid include name"); });
+        includes.forEach(header -> {
+            if (!header.matches("[A-Za-z0-9_+.]+(?:/[A-Za-z0-9_+.]+)*") || header.contains(".."))
+                throw new IllegalArgumentException("Invalid include name");
+        });
         functions.forEach(function -> IrVersions.requireMatching(irVersion, function));
         globals.forEach(global -> IrVersions.requireMatching(irVersion, global));
         enums.forEach(enumeration -> IrVersions.requireMatching(irVersion, enumeration));

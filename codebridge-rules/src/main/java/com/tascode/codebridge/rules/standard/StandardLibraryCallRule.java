@@ -26,6 +26,7 @@ public final class StandardLibraryCallRule implements ConversionRule {
     @Override
     public boolean appliesTo(Language from, Language to, IrNode node) {
         return node instanceof Program && ((from == Language.C && to == Language.CPP)
+                || (from == Language.CPP && to == Language.C)
                 || mappings.keySet().stream().anyMatch(key -> key.from == from && key.to == to));
     }
 
@@ -53,7 +54,7 @@ public final class StandardLibraryCallRule implements ConversionRule {
         if (statement instanceof ArrayDeclaration array) {
             locals.put(array.name(), "array:" + array.elementType());
             return new ArrayDeclaration(array.irVersion(), array.sourceSpan(), array.elementType(), array.name(),
-                    rewriteExpression(array.size(), context, locals));
+                    rewriteExpression(array.size(), context, locals), array.zeroInitialize(), array.kind());
         }
         if (statement instanceof VariableDeclaration variable) {
             Expression initializer = variable.initializer().map(value -> rewriteExpression(value, context, locals)).orElse(null);
@@ -66,6 +67,25 @@ public final class StandardLibraryCallRule implements ConversionRule {
                     returned.value().map(value -> rewriteExpression(value, context, locals)));
         }
         if (statement instanceof ExpressionStatement expression) {
+            if (context.from() == Language.CPP && context.to() == Language.C
+                    && expression.expression() instanceof CallExpression call && call.callee().equals("__codebridge_cin")) {
+                BlockStatement input = simpleCppCin(call, locals);
+                if (input != null) return input;
+            }
+            if (context.from() == Language.C && context.to() == Language.CPP
+                    && expression.expression() instanceof CallExpression call && call.callee().equals("scanf")) {
+                BlockStatement input = simpleNumericScanf(call, locals);
+                if (input != null) return input;
+            }
+            if (context.from() == Language.C && context.to() == Language.CPP
+                    && expression.expression() instanceof CallExpression call && call.callee().equals("puts")
+                    && call.arguments().size() == 1 && call.arguments().getFirst() instanceof LiteralExpression literal
+                    && literal.value() instanceof String) {
+                CallExpression endl = new CallExpression(call.irVersion(), call.sourceSpan(), "__codebridge_endl", List.of());
+                CallExpression stream = new CallExpression(call.irVersion(), call.sourceSpan(), "__codebridge_cout",
+                        List.of(call.arguments().getFirst(), endl));
+                return new ExpressionStatement(expression.irVersion(), expression.sourceSpan(), stream);
+            }
             if (context.from() == Language.C && context.to() == Language.JAVA
                     && expression.expression() instanceof CallExpression call && call.callee().equals("printf")) {
                 CallExpression println = simpleIntegerPrintfLine(call, locals);
@@ -103,6 +123,81 @@ public final class StandardLibraryCallRule implements ConversionRule {
         return statement;
     }
 
+    /** Lowers standalone C++ token extraction chains into matching C scanf calls. */
+    private BlockStatement simpleCppCin(CallExpression call, Map<String, String> locals) {
+        if (call.arguments().isEmpty()) return null;
+        List<Statement> reads = new ArrayList<>();
+        for (Expression argument : call.arguments()) {
+            if (!(argument instanceof NameExpression target)) return null;
+            String type = locals.get(target.name());
+            String format = switch (type == null ? "" : type) {
+                case "int" -> "%d";
+                case "short" -> "%hd";
+                case "c-long" -> "%ld";
+                case "float" -> "%f";
+                case "double" -> "%lf";
+                case "char" -> " %c";
+                default -> null;
+            };
+            if (format == null) return null;
+            CallExpression scanf = new CallExpression(call.irVersion(), call.sourceSpan(), "scanf",
+                    List.of(new LiteralExpression(call.irVersion(), call.sourceSpan(), format), target));
+            reads.add(new ExpressionStatement(call.irVersion(), call.sourceSpan(), scanf));
+        }
+        return new BlockStatement(call.irVersion(), call.sourceSpan(), reads);
+    }
+
+    /** Converts standalone token-oriented numeric scanf reads into C++ stream extraction statements. */
+    private BlockStatement simpleNumericScanf(CallExpression call, Map<String, String> locals) {
+        if (call.arguments().size() < 2 || !(call.arguments().getFirst() instanceof LiteralExpression literal)
+                || !(literal.value() instanceof String format)) return null;
+        List<String> expectedTypes = new ArrayList<>();
+        for (int i = 0; i < format.length();) {
+            if (Character.isWhitespace(format.charAt(i))) { i++; continue; }
+            if (format.charAt(i++) != '%' || i >= format.length()) return null;
+            if (format.charAt(i) == 'd') { expectedTypes.add("int"); i++; }
+            else if (format.charAt(i) == 'f') { expectedTypes.add("float"); i++; }
+            else if (format.charAt(i) == 'l' && i + 1 < format.length() && format.charAt(i + 1) == 'd') {
+                expectedTypes.add("long"); i += 2;
+            }
+            else if (format.charAt(i) == 'l' && i + 1 < format.length() && format.charAt(i + 1) == 'f') {
+                expectedTypes.add("double"); i += 2;
+            } else return null;
+        }
+        if (expectedTypes.size() != call.arguments().size() - 1) return null;
+        List<Statement> reads = new ArrayList<>();
+        for (int i = 0; i < expectedTypes.size(); i++) {
+            Expression argument = call.arguments().get(i + 1);
+            String actualType = scanfDestinationType(argument, locals);
+            boolean matchingCType = expectedTypes.get(i).equals(actualType)
+                    || expectedTypes.get(i).equals("long") && "c-long".equals(actualType);
+            if (!matchingCType) return null;
+            String callee = switch (expectedTypes.get(i)) {
+                case "long" -> "__codebridge_read_long";
+                case "float" -> "__codebridge_read_float";
+                case "double" -> "__codebridge_read_double";
+                default -> "__codebridge_read_int";
+            };
+            CallExpression read = new CallExpression(call.irVersion(), call.sourceSpan(), callee, List.of(argument));
+            reads.add(new ExpressionStatement(call.irVersion(), call.sourceSpan(), read));
+        }
+        return new BlockStatement(call.irVersion(), call.sourceSpan(), reads);
+    }
+
+    /** Returns the scalar input type for a local scalar or a safely indexed local one-dimensional array. */
+    private String scanfDestinationType(Expression destination, Map<String, String> locals) {
+        if (destination instanceof NameExpression name) return locals.get(name.name());
+        if (destination instanceof ArrayAccessExpression access && access.array() instanceof NameExpression array
+                && isSideEffectFree(access.index())) {
+            String declaredType = locals.get(array.name());
+            if (declaredType != null && declaredType.startsWith("array:"))
+                return declaredType.substring("array:".length());
+            if (declaredType != null && declaredType.endsWith("[]"))
+                return declaredType.substring(0, declaredType.length() - 2);
+        }
+        return null;
+    }
+
     /** Rewrites only basic, semantically matching printf conversions; other formats stay as printf. */
     private CallExpression simpleIntegerPrintf(CallExpression call, Map<String, String> locals) {
         if (call.arguments().isEmpty() || !(call.arguments().getFirst() instanceof LiteralExpression literal)
@@ -120,11 +215,14 @@ public final class StandardLibraryCallRule implements ConversionRule {
             if (argument >= call.arguments().size()) return null;
             Expression value = call.arguments().get(argument++);
             String valueType = typeOf(value, locals);
-            if (conversion == 'd' && !Set.of("int", "short").contains(valueType)) return null;
+            if ((conversion == 'd' || conversion == 'i') && !Set.of("int", "short").contains(valueType)) return null;
+            if (conversion == 'l') {
+                if (i + 1 >= format.length() || format.charAt(++i) != 'd' || !Set.of("long", "c-long").contains(valueType)) return null;
+            }
             if (conversion == 's' && (!(value instanceof LiteralExpression stringLiteral)
                     || !(stringLiteral.value() instanceof String))) return null;
             if (conversion == 'c' && !valueType.equals("char")) return null;
-            if (conversion != 'd' && conversion != 's' && conversion != 'c') return null;
+            if (conversion != 'd' && conversion != 'i' && conversion != 'l' && conversion != 's' && conversion != 'c') return null;
             appendTextItems(streamItems, literal, text);
             streamItems.add(value);
         }

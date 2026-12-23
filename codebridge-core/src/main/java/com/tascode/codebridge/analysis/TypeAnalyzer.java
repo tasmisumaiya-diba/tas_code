@@ -22,7 +22,10 @@ public final class TypeAnalyzer {
             scopes.push(new HashMap<>());
             for (Parameter parameter : function.parameters()) scopes.peek().put(parameter.name(), normalize(parameter.type()));
             analyzeBlock(function.body(), function.returnType(), from, to, scopes, diagnostics, false);
-            if (!normalize(function.returnType()).equals("void") && (from == Language.JAVA || to == Language.JAVA)
+            boolean sourceMainHasImplicitSuccessReturn = function.name().equals("main")
+                    && (from == Language.C || from == Language.CPP);
+            if (!normalize(function.returnType()).equals("void") && !sourceMainHasImplicitSuccessReturn
+                    && (from == Language.JAVA || to == Language.JAVA)
                     && !cannotCompleteNormally(function.body())) {
                 error("CB-TYPE-MISSING-RETURN", "Function '" + function.name() + "' may finish without returning a value.",
                         function.body().sourceSpan(), diagnostics);
@@ -123,6 +126,18 @@ public final class TypeAnalyzer {
             scopes.peek().put(array.name(), normalize(array.elementType()) + "[]");
             checkExpression(array.size(), from, to, scopes, diagnostics);
             checkIntegral(typeOf(array.size(), scopes), array.size().sourceSpan(), from, to, diagnostics, "array size");
+            if (from == Language.CPP && to == Language.C && array.zeroInitialize()) {
+                Double size = constantNumber(array.size());
+                if (size != null && size < 0) {
+                    error("CB-CPP-C-ARRAY-NEGATIVE-SIZE",
+                            "A negative C++ vector size cannot be represented by a C variable-length array.",
+                            array.size().sourceSpan(), diagnostics);
+                } else if (size == null) {
+                    diagnostics.add(Diagnostic.at(Severity.WARNING, "CB-CPP-C-ARRAY-STACK-LIMIT",
+                            "This std::vector becomes a stack-allocated C variable-length array. Large sizes or allocation failure behavior may differ; keep the requested size positive and within available stack memory.",
+                            array.sourceSpan()));
+                }
+            }
         } else if (statement instanceof ReturnStatement returned) {
             String expected = normalize(returnType);
             if (returned.value().isEmpty() && !expected.equals("void")) {

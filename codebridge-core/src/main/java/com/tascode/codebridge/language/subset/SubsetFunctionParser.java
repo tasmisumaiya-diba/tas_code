@@ -59,7 +59,7 @@ public final class SubsetFunctionParser implements LanguageParser {
                 Token allocatedType=expect(Kind.ID,"expected array element type");
                 if(!readType(allocatedType).equals(declaredType))throw fail("array creation type must match the declaration type",allocatedType);
                 expect("[");
-                if(!check("]")) { Expression size=expression(); expect("]"); expect(";"); return List.of(new ArrayDeclaration(V,span(type,previous()),declaredType,name.text,size)); }
+                if(!check("]")) { Expression size=expression(); expect("]"); expect(";"); return List.of(new ArrayDeclaration(V,span(type,previous()),declaredType,name.text,size,false,ArrayKind.JAVA_ARRAY)); }
                 expect("]");
             }
             if(!match("{"))throw fail(created?"array creation must have a size or initializer list":"array declaration requires an initializer list",peek());
@@ -68,7 +68,7 @@ public final class SubsetFunctionParser implements LanguageParser {
             expect("}");expect(";");
             List<Statement> initialized=new ArrayList<>();
             SourceSpan declarationSpan=span(type,previous());
-            initialized.add(new ArrayDeclaration(V,declarationSpan,declaredType,name.text,new LiteralExpression(V,name.span(),values.size())));
+            initialized.add(new ArrayDeclaration(V,declarationSpan,declaredType,name.text,new LiteralExpression(V,name.span(),values.size()),false,ArrayKind.JAVA_ARRAY));
             NameExpression arrayName=new NameExpression(V,name.span(),name.text);
             for(int i=0;i<values.size();i++){
                 LiteralExpression index=new LiteralExpression(V,name.span(),i);
@@ -82,10 +82,11 @@ public final class SubsetFunctionParser implements LanguageParser {
             Token name=expect(Kind.ID,"expected variable name");
             if(match("[")){
                 Expression size=expression();expect("]");
-                declarations.add(new ArrayDeclaration(V,span(type,previous()),declaredType,name.text,size));
+                ArrayKind kind = language == Language.C ? ArrayKind.C_ARRAY : ArrayKind.CPP_ARRAY;
+                declarations.add(new ArrayDeclaration(V,span(type,previous()),declaredType,name.text,size,false,kind));
             } else if(language==Language.CPP&&declaredType.endsWith("[]")&&match("(")){
                 Expression size=expression();expect(")");
-                declarations.add(new ArrayDeclaration(V,span(type,previous()),declaredType.substring(0,declaredType.length()-2),name.text,size));
+                declarations.add(new ArrayDeclaration(V,span(type,previous()),declaredType.substring(0,declaredType.length()-2),name.text,size,true,ArrayKind.CPP_VECTOR));
             } else {
                 Optional<Expression> initializer=match("=")?Optional.of(expression()):Optional.empty();
                 declarations.add(new VariableDeclaration(V,span(type,previous()),name.text,declaredType,initializer));
@@ -136,7 +137,11 @@ public final class SubsetFunctionParser implements LanguageParser {
                 return new CallExpression(V, span(token, previous()), "__codebridge_cin", cinTargets());
             if ((name.equals("std::cout") || name.equals("cout")) && match("<<"))
                 return new CallExpression(V, span(token, previous()), "__codebridge_cout", streamArguments());
-            if (match("(")) return new CallExpression(V, span(token, previous()), name, callArguments(name));
+            if (match("(")) {
+                String callee = language == Language.CPP && (name.equals("swap") || name.equals("std::swap"))
+                        ? "__codebridge_swap" : name;
+                return new CallExpression(V, span(token, previous()), callee, callArguments(name));
+            }
             int memberSeparator = name.indexOf('.');
             if (language == Language.JAVA && memberSeparator > 0
                     && name.indexOf('.', memberSeparator + 1) < 0
@@ -233,7 +238,13 @@ public final class SubsetFunctionParser implements LanguageParser {
                 while (match(",")) {
                     expect("&");
                     Token target = expect(Kind.ID, "scanf destination must be a local variable");
-                    arguments.add(new NameExpression(V, target.span(), target.text));
+                    Expression destination = new NameExpression(V, target.span(), target.text);
+                    if (match("[")) {
+                        Expression index = expression();
+                        expect("]");
+                        destination = new ArrayAccessExpression(V, span(target, previous()), destination, index);
+                    }
+                    arguments.add(destination);
                 }
             }
         } else if (!check(")")) {

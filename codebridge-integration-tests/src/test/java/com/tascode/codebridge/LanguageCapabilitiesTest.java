@@ -22,7 +22,7 @@ class LanguageCapabilitiesTest {
         var java = new JavaLanguageModule().capabilities();
 
         assertTrue(c.supports("functions"));
-        assertFalse(c.supports("strings"));
+        assertTrue(c.supports("strings"));
         assertTrue(cpp.supports("strings"));
         assertTrue(java.supports("strings"));
         assertFalse(cpp.supportedFeatures().isEmpty());

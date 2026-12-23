@@ -6,6 +6,7 @@ conditionals
 loops
 loop-control
 arrays
+strings
 assignments
 boolean-logic
 comparisons

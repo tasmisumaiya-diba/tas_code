@@ -31,7 +31,7 @@ The default conversion path uses the project's restricted language parsers. An o
 | `codebridge-web` | Local HTTP server and static browser interface |
 | `codebridge-integration-tests` | Cross-module, golden, diagnostic, compiler, and sandbox tests |
 
-The language modules depend on the shared core, not on one another. The pipeline separates parsing, IR analysis/transformation, generation, and validation. Some language mappings remain deliberately narrow. The hand-written subset parsers are not full C/C++/Java grammars; regex-based checks are not substitutes for the language parser.
+The language modules depend on the shared core, not on one another. The pipeline separates parsing, IR analysis/transformation, generation, and validation. C/C++ standard includes use a data-driven mapping table. The current single-file subset recognizes selected C headers and selected C++ headers; known includes are preserved, mapped, or removed according to the target language. Quoted project-local headers are rejected because the API does not accept a multi-file project. Recognizing a header does not imply support for every API declared by it. Some language mappings remain deliberately narrow. The hand-written subset parsers are not full C/C++/Java grammars; regex-based checks are not substitutes for the language parser.
 
 ## Technology stack
 
@@ -265,7 +265,7 @@ Java output favors ordinary beginner-friendly syntax. For supported entry-point 
 
 - The default C and C++ converters use a restricted hand-written grammar, not full compiler frontends. Clang is an optional analyze/preflight path, and `clangLowering` currently translates only a limited scalar free-function subset. It does not yet represent pointers, aggregates, global state, classes, exceptions, templates, or all AST constructs in the shared IR.
 - Java syntax can be parsed/indexed more broadly than it can be converted. Generics, collections, lambdas, exceptions, general object allocation, inheritance, and most instance behavior remain unsupported.
-- C/C++ pointers and references, global state, structs/unions, function pointers, `switch`, `goto`, and arbitrary preprocessor behavior are not generally translated.
+- C++ → C currently supports classic loops, local primitive arrays and vectors, scalar stream output, and a restricted read-only local string output subset. Vector locals become C variable-length arrays on the stack; negative constant sizes are rejected and dynamic sizes carry a stack-limit warning. C++ string mutation, comparison, concatenation, arrays, parameters, and return values remain unsupported. C/C++ pointers and references, global state, structs/unions, function pointers, `switch`, `goto`, and arbitrary preprocessor behavior are not generally translated.
 - Java object identity, null/GC behavior, UTF-16 details, C++ deterministic destruction/RAII, and C undefined or implementation-defined behavior can differ fundamentally; unsupported cases should be diagnosed rather than guessed.
 - Compiler checks validate generated syntax and types only. Behavioral equivalence requires executable entry points and the Docker comparison path; even then it compares stdout and exit status for the supplied input, not every possible input.
 - There is no file upload control or public multi-tenant hosting configuration. The standalone server is intended for local use and binds to loopback by default. The private-host Compose profile provides TLS termination and rate limiting at Nginx; use its documented firewall boundary for remote access.

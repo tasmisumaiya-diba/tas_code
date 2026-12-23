@@ -16,8 +16,12 @@ public final class CppGenerator implements LanguageGenerator {
 
     @Override public GenerationResult generate(IrNode root) {
         GenerationResult generated = delegate.generate(root);
-        if (!generated.successful() || !(root instanceof Program program) || program.functions().isEmpty()) return generated;
+        if (!generated.successful() || !(root instanceof Program program)) return generated;
         String source = generated.source();
+        // Native fixed-size arrays do not require the vector header.
+        if (!source.contains("vector<")) source = source.replace("#include <vector>\n", "");
+        if (source.contains("std::swap(") && !source.contains("#include <algorithm>") && !source.contains("#include <utility>"))
+            source = "#include <utility>\n" + source;
         if (source.contains("__codebridge_java_string_length")) source = "#include <cstddef>\n" + source;
         if (source.contains("std::sqrt") || source.contains("std::pow") || source.contains("std::floor")
                 || source.contains("std::ceil")) source = "#include <cmath>\n" + source;
@@ -42,7 +46,65 @@ public final class CppGenerator implements LanguageGenerator {
         int body = insertion;
         if (body < source.length() && source.charAt(body) == '\n') body++;
         output.append(source.substring(body));
-        return new GenerationResult(output.toString(), generated.diagnostics());
+
+        // Generated C++ is intended to look like ordinary beginner-written C++:
+        // qualify the standard namespace once instead of prefixing every use.
+        String unqualified = removeStandardNamespace(output.toString());
+        int usingInsertion = 0;
+        while (unqualified.startsWith("#include ", usingInsertion)) {
+            int newline = unqualified.indexOf('\n', usingInsertion);
+            if (newline < 0) {
+                usingInsertion = unqualified.length();
+                break;
+            }
+            usingInsertion = newline + 1;
+        }
+        if (!unqualified.contains("using namespace std;")) {
+            String directive = "using namespace std;\n";
+            if (usingInsertion > 0) directive = "\n" + directive;
+            unqualified = unqualified.substring(0, usingInsertion) + directive + unqualified.substring(usingInsertion);
+        }
+        return new GenerationResult(unqualified, generated.diagnostics());
+    }
+
+    /** Removes std:: from generated code while preserving literals and comments. */
+    private String removeStandardNamespace(String source) {
+        StringBuilder result = new StringBuilder(source.length());
+        final int code = 0, string = 1, character = 2, lineComment = 3, blockComment = 4;
+        int state = code;
+        for (int i = 0; i < source.length(); i++) {
+            char current = source.charAt(i);
+            char next = i + 1 < source.length() ? source.charAt(i + 1) : '\0';
+            if (state == code) {
+                if (current == '"') state = string;
+                else if (current == '\'') state = character;
+                else if (current == '/' && next == '/') state = lineComment;
+                else if (current == '/' && next == '*') state = blockComment;
+                if (state == code && source.startsWith("std::", i)) {
+                    i += "std::".length() - 1;
+                    continue;
+                }
+                result.append(current);
+                if (state == lineComment || state == blockComment) result.append(next);
+                if (state == lineComment || state == blockComment) i++;
+                continue;
+            }
+
+            result.append(current);
+            if ((state == string || state == character) && current == '\\' && i + 1 < source.length()) {
+                result.append(source.charAt(++i));
+                continue;
+            }
+            if (state == string && current == '"') state = code;
+            else if (state == character && current == '\'') state = code;
+            else if (state == lineComment && current == '\n') state = code;
+            else if (state == blockComment && current == '*' && next == '/') {
+                result.append(next);
+                i++;
+                state = code;
+            }
+        }
+        return result.toString();
     }
 
     private List<String> runtimeHelpers(Program program) {

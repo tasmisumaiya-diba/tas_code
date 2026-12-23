@@ -19,6 +19,7 @@ import com.tascode.codebridge.language.LanguageGenerator;
 import com.tascode.codebridge.ir.IrNode;
 import com.tascode.codebridge.ir.Program;
 import com.tascode.codebridge.preprocess.CPreprocessor;
+import com.tascode.codebridge.preprocess.HeaderFileMappings;
 import com.tascode.codebridge.preprocess.PreprocessResult;
 import com.tascode.codebridge.rules.ConversionRule;
 import com.tascode.codebridge.rules.RuleContext;
@@ -45,6 +46,7 @@ public final class ConversionPipeline {
     private final StringFeatureAnalyzer stringFeatureAnalyzer = new StringFeatureAnalyzer();
     private final IoCallUsageAnalyzer ioCallUsageAnalyzer = new IoCallUsageAnalyzer();
     private final CPreprocessor preprocessor = new CPreprocessor();
+    private final HeaderFileMappings headerFileMappings = new HeaderFileMappings();
 
     public ConversionPipeline(List<LanguageModule> modules, List<ConversionRule> rules) {
         Objects.requireNonNull(modules); Objects.requireNonNull(rules);
@@ -110,7 +112,7 @@ public final class ConversionPipeline {
             diagnostics.addAll(conditionTypeAnalyzer.analyze(program, from, to));
             diagnostics.addAll(scanfAnalyzer.analyze(program, from, to));
             diagnostics.addAll(coutAnalyzer.analyze(program, from));
-            diagnostics.addAll(stringFeatureAnalyzer.analyze(program, to));
+            diagnostics.addAll(stringFeatureAnalyzer.analyze(program, from, to));
             diagnostics.addAll(ioCallUsageAnalyzer.analyze(program, from, to));
             if (from == Language.C && to == Language.JAVA && !program.enums().isEmpty()) {
                 program.enums().forEach(enumeration -> diagnostics.add(Diagnostic.at(Severity.ERROR, "CB-C-ENUM-TARGET-UNSUPPORTED",
@@ -125,7 +127,8 @@ public final class ConversionPipeline {
         diagnostics.addAll(semanticDiagnostics);
         if (hasErrors(diagnostics)) return new ConversionResult(from, to, Optional.empty(), diagnostics);
         for (String feature : featureAnalyzer.requiredFeatures(root)) {
-            if (!targetModule.capabilities().supports(feature)) {
+            boolean cppFixedWidthIntegerLowering = from == Language.CPP && to == Language.C && feature.equals("byte");
+            if (!targetModule.capabilities().supports(feature) && !cppFixedWidthIntegerLowering) {
                 diagnostics.add(Diagnostic.at(Severity.ERROR, "CB-UNSUP-FEATURE",
                         "The target language does not support the required feature '" + feature + "'.", root.sourceSpan()));
             }
@@ -138,6 +141,7 @@ public final class ConversionPipeline {
             diagnostics.add(Diagnostic.withoutLocation(Severity.ERROR, "CB-RULE-FAILED", "A conversion rule could not transform this program: " + exception.getMessage()));
             return new ConversionResult(from, to, Optional.empty(), diagnostics);
         }
+        if (root instanceof Program program) root = headerFileMappings.map(program, from, to);
         LanguageGenerator.GenerationResult generated = targetModule.generator().generate(root);
         diagnostics.addAll(generated.diagnostics());
         return new ConversionResult(from, to, generated.successful() ? Optional.of(generated.source()) : Optional.empty(), diagnostics);

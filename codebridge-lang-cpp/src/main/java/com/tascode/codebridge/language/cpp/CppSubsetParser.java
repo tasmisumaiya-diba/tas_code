@@ -118,10 +118,16 @@ public final class CppSubsetParser implements LanguageParser {
         return null;
     }
     private boolean isSupportedVector(String source, int vectorOffset) {
-        int start = source.lastIndexOf("std", vectorOffset);
-        if (start < 0) return false;
+        int prefixStart = Math.max(0, vectorOffset - 24);
+        java.util.regex.Matcher qualifier = java.util.regex.Pattern.compile("std\\s*::\\s*$")
+                .matcher(source.substring(prefixStart, vectorOffset));
+        boolean qualified = qualifier.find();
+        int start = qualified ? prefixStart + qualifier.start() : vectorOffset;
+        boolean namespaceImported = java.util.regex.Pattern.compile(
+                "(?m)^[ \\t]*using[ \\t]+namespace[ \\t]+std[ \\t]*;").matcher(source).find();
+        if (!qualified && !namespaceImported) return false;
         java.util.regex.Pattern supported = java.util.regex.Pattern.compile(
-                "std\\s*::\\s*vector\\s*<\\s*(?:int|long(?:\\s+long)?|short|char|float|double|bool|std\\s*::\\s*int8_t|std\\s*::\\s*string)\\s*>\\s*&?\\s*[A-Za-z_][A-Za-z_0-9]*\\s*(?:\\(|,|\\))");
+                "(?:std\\s*::\\s*)?vector\\s*<\\s*(?:int|long(?:\\s+long)?|short|char|float|double|bool|(?:std\\s*::\\s*)?int8_t|(?:std\\s*::\\s*)?string)\\s*>\\s*&?\\s*[A-Za-z_][A-Za-z_0-9]*\\s*(?:\\(|,|\\))");
         java.util.regex.Matcher matcher = supported.matcher(source);
         matcher.region(start, source.length());
         return matcher.lookingAt();
@@ -137,9 +143,25 @@ public final class CppSubsetParser implements LanguageParser {
     private String stripUsingNamespaceStd(String source) {
         String syntax = maskCommentsAndLiterals(source);
         java.util.regex.Matcher matcher = java.util.regex.Pattern.compile("(?m)^[ \\t]*using[ \\t]+namespace[ \\t]+std[ \\t]*;[^\\r\\n]*").matcher(syntax);
+        boolean importsStandardNamespace = matcher.find();
+        matcher.reset();
         char[] normalized = source.toCharArray();
         while (matcher.find()) for (int i = matcher.start(); i < matcher.end(); i++) if (normalized[i] != '\r' && normalized[i] != '\n') normalized[i] = ' ';
-        return new String(normalized);
+        String stripped = new String(normalized);
+        if (!importsStandardNamespace) return stripped;
+
+        // CppGenerator emits standard names without qualification after importing
+        // std. Normalize its supported standard types back for the older subset parser.
+        String strippedSyntax = maskCommentsAndLiterals(stripped);
+        java.util.regex.Matcher standardTypes = java.util.regex.Pattern.compile("(?<!::)\\b(?:vector(?=\\s*<)|int8_t\\b|string\\b)").matcher(strippedSyntax);
+        StringBuilder expanded = new StringBuilder(stripped.length());
+        int copiedThrough = 0;
+        while (standardTypes.find()) {
+            expanded.append(stripped, copiedThrough, standardTypes.start()).append("std::")
+                    .append(stripped, standardTypes.start(), standardTypes.end());
+            copiedThrough = standardTypes.end();
+        }
+        return copiedThrough == 0 ? stripped : expanded.append(stripped, copiedThrough, stripped.length()).toString();
     }
     private String maskCommentsAndLiterals(String source) {
         char[] chars = source.toCharArray(); boolean line = false, block = false, escaped = false; char quote = 0;

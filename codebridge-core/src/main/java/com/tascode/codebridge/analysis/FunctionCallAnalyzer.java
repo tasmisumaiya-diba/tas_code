@@ -248,36 +248,67 @@ public final class FunctionCallAnalyzer {
                 }
                 return;
             }
-            if (source == Language.JAVA && (target == Language.C || target == Language.CPP)
-                    && Set.of("__codebridge_read_int", "__codebridge_read_long", "__codebridge_read_float", "__codebridge_read_double", "__codebridge_read_string", "__codebridge_read_line").contains(call.callee())) {
+            if (((source == Language.JAVA && (target == Language.C || target == Language.CPP))
+                    || (source == Language.CPP && target == Language.C))
+                    && Set.of("__codebridge_read_int", "__codebridge_read_long", "__codebridge_read_float", "__codebridge_read_double", "__codebridge_read_char", "__codebridge_read_string", "__codebridge_read_line").contains(call.callee())) {
                 String readType = switch (call.callee()) {
                     case "__codebridge_read_long" -> "long";
                     case "__codebridge_read_float" -> "float";
                     case "__codebridge_read_double" -> "double";
+                    case "__codebridge_read_char" -> "char";
                     case "__codebridge_read_string", "__codebridge_read_line" -> "string";
                     default -> "int";
                 };
                 if (call.arguments().size() != 1 || !(call.arguments().getFirst() instanceof NameExpression targetName)) {
                     error("CB-JAVA-SCANNER-LOWERING", "A lowered Scanner numeric read must target one local variable.", call, diagnostics);
-                } else if (!locals.getOrDefault(targetName.name(), "unknown").equals(readType)) {
+                } else if (!normalize(locals.getOrDefault(targetName.name(), "unknown")).equals(readType)) {
                     errorAt("CB-JAVA-SCANNER-LOWERING", "The Scanner numeric read must match its target " + readType + " type.",
                             targetName.sourceSpan(), diagnostics);
-                } else if (target == Language.C && readType.equals("long")) {
+                } else if (source == Language.JAVA && target == Language.C && readType.equals("long")) {
                     errorAt("CB-JAVA-SCANNER-UNSUPPORTED", "Java long input is not mapped to C because C long width varies by platform.",
                             targetName.sourceSpan(), diagnostics);
-                } else if (target == Language.C && readType.equals("string")) {
+                } else if (source == Language.JAVA && target == Language.C && readType.equals("string")) {
                     errorAt("CB-JAVA-SCANNER-UNSUPPORTED", "Java String token input requires std::string and is available only for C++.",
                             targetName.sourceSpan(), diagnostics);
                 }
                 return;
             }
             if (source == Language.CPP && call.callee().equals("__codebridge_endl")) return;
+            if (source == Language.CPP && call.callee().equals("__codebridge_swap")) {
+                if (target == Language.JAVA) {
+                    error("CB-CPP-SWAP-TARGET", "C++ swap calls are supported only for C and C++ targets in this subset.", call, diagnostics);
+                } else if (call.arguments().size() != 2) {
+                    error("CB-CPP-SWAP-ARITY", "std::swap requires exactly two values.", call, diagnostics);
+                } else {
+                    String leftType = typeOf(call.arguments().get(0), locals, functions);
+                    String rightType = typeOf(call.arguments().get(1), locals, functions);
+                    if (!Set.of("byte", "char", "short", "int", "long", "float", "double", "bool").contains(leftType)
+                            || !leftType.equals(rightType)) {
+                        error("CB-CPP-SWAP-TYPE", "The supported swap conversion requires two mutable values of the same primitive type.", call, diagnostics);
+                    }
+                    for (Expression argument : call.arguments()) {
+                        if (!isMutableLvalue(argument)) errorAt("CB-CPP-SWAP-LVALUE",
+                                "std::swap arguments must be mutable local variables or array elements with side-effect-free indexes.",
+                                argument.sourceSpan(), diagnostics);
+                    }
+                }
+                call.arguments().forEach(argument -> visitExpression(argument, functions, locals, source, target, diagnostics));
+                return;
+            }
             if (source == Language.CPP && call.callee().equals("__codebridge_cin")) {
-                if (target != Language.JAVA) error("CB-INPUT-CIN-TARGET", "C++ stream input converts only to Java in the current subset.", call, diagnostics);
+                if (target != Language.JAVA && target != Language.C)
+                    error("CB-INPUT-CIN-TARGET", "C++ stream input converts only to C and Java in the current subset.", call, diagnostics);
                 return;
             }
             if (source == Language.CPP && target == Language.C && call.callee().equals("__codebridge_cout")) {
-                error("CB-IO-COUT-TARGET", "C++ stream output cannot be converted to C by the supported subset.", call, diagnostics);
+                for (Expression item : call.arguments()) {
+                    if (item instanceof CallExpression endl && endl.callee().equals("__codebridge_endl")) continue;
+                    String itemType = typeOf(item, locals, functions);
+                    if (!Set.of("string", "byte", "int", "short", "char", "long", "float", "double", "bool").contains(itemType)) {
+                        errorAt("CB-IO-COUT-TYPE", "C++ stream output to C supports scalar numbers, characters, booleans, and read-only strings.",
+                                item.sourceSpan(), diagnostics);
+                    }
+                }
                 return;
             }
             String lookupName = functionLookupName(call.callee(), locals, functions);
@@ -409,6 +440,21 @@ public final class FunctionCallAnalyzer {
         return Set.of("Math.sqrt", "Math.pow", "Math.floor", "Math.ceil", "Math.abs").contains(call.callee());
     }
 
+    private boolean isMutableLvalue(Expression expression) {
+        if (expression instanceof NameExpression) return true;
+        if (expression instanceof ArrayAccessExpression access) {
+            return access.array() instanceof NameExpression && isSideEffectFreeIndex(access.index());
+        }
+        return false;
+    }
+
+    private boolean isSideEffectFreeIndex(Expression expression) {
+        if (expression instanceof LiteralExpression || expression instanceof NameExpression) return true;
+        if (expression instanceof UnaryExpression unary) return Set.of("+", "-", "~").contains(unary.operator()) && isSideEffectFreeIndex(unary.operand());
+        if (expression instanceof BinaryExpression binary) return isSideEffectFreeIndex(binary.left()) && isSideEffectFreeIndex(binary.right());
+        return false;
+    }
+
     private boolean isStringOneArgumentMethod(CallExpression call, Map<String, String> locals) {
         int marker = call.callee().lastIndexOf(".");
         if (marker <= 0) return false;
@@ -496,6 +542,7 @@ boolean puts = call.callee().equals("puts");
             return;
         }
         List<Character> conversions = new ArrayList<>();
+        List<Boolean> longIntegerConversions = new ArrayList<>();
         for (int i = 0; i < format.length(); i++) {
             if (format.charAt(i) != '%') continue;
             if (++i >= format.length()) { unsupportedFormat(call, literal, diagnostics); return; }
@@ -503,12 +550,16 @@ boolean puts = call.callee().equals("puts");
             while (i < format.length() && "-#+ 0".indexOf(format.charAt(i)) >= 0) i++;
             while (i < format.length() && Character.isDigit(format.charAt(i))) i++;
             if (i < format.length() && format.charAt(i) == '.') { i++; while (i < format.length() && Character.isDigit(format.charAt(i))) i++; }
+            boolean longInteger = source == Language.C && target == Language.CPP
+                    && i + 1 < format.length() && format.charAt(i) == 'l' && format.charAt(i + 1) == 'd';
+            if (longInteger) i++;
             if (i < format.length() && format.charAt(i) == 'l' && source != Language.JAVA && target == Language.JAVA
                     && i + 1 < format.length() && "feg".indexOf(format.charAt(i + 1)) >= 0) i++;
-            if (i >= format.length() || !"dfegcsoxX".contains(String.valueOf(format.charAt(i)))) {
+            if (i >= format.length() || !"difegcsoxX".contains(String.valueOf(format.charAt(i)))) {
                 unsupportedFormat(call, literal, diagnostics); return;
             }
             conversions.add(format.charAt(i));
+            longIntegerConversions.add(longInteger);
         }
         int supplied = call.arguments().size() - 1;
         if (supplied != conversions.size()) {
@@ -519,7 +570,10 @@ boolean puts = call.callee().equals("puts");
             char conversion = conversions.get(i);
             String actual = typeOf(call.arguments().get(i + 1), locals, functions);
             boolean valid = switch (conversion) {
-                case 'd', 'o', 'x', 'X' -> Set.of("byte", "int", "short", "long", "char").contains(actual);
+                case 'd', 'i' -> longIntegerConversions.get(i) ? actual.equals("long")
+                        : source == Language.C ? Set.of("byte", "int", "short", "char").contains(actual)
+                        : Set.of("byte", "int", "short", "long", "char").contains(actual);
+                case 'o', 'x', 'X' -> Set.of("byte", "int", "short", "long", "char").contains(actual);
                 case 'f', 'e', 'g' -> Set.of("byte", "int", "short", "long", "char", "float", "double").contains(actual);
                 case 'c' -> Set.of("byte", "char", "int", "short", "long").contains(actual);
                 case 's' -> actual.equals("string");

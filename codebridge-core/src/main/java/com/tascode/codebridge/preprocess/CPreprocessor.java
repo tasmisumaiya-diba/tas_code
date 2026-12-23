@@ -8,14 +8,14 @@ import java.util.LinkedHashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Handles the deliberately limited C/C++ preprocessor subset before grammar parsing. */
 public final class CPreprocessor {
-    private static final Set<String> SUPPORTED_HEADERS = Set.of("stdio.h", "stdbool.h", "stdlib.h", "string.h", "math.h", "iostream", "string", "vector", "cstdint");
-    private static final Pattern INCLUDE = Pattern.compile("#\\s*include\\s*<([A-Za-z0-9_.]+)>\\s*");
+    private static final HeaderFileMappings HEADER_MAPPINGS = new HeaderFileMappings();
+    private static final Pattern INCLUDE = Pattern.compile("#\\s*include\\s*<([A-Za-z0-9_+.]+(?:/[A-Za-z0-9_+.]+)*)>\\s*");
+    private static final Pattern LOCAL_INCLUDE = Pattern.compile("#\\s*include\\s*\"([^\"\\r\\n]+)\"\\s*");
     private static final Pattern DEFINE = Pattern.compile("#\\s*define\\s+([A-Za-z_][A-Za-z_0-9]*)(?:\\s+(.*))?\\s*");
     private static final Pattern OBJECT_MACRO_VALUE = Pattern.compile("(?:[+-]?\\d+|true|false|\"[^\"\\n]*\")");
 
@@ -40,11 +40,20 @@ public final class CPreprocessor {
             Matcher include = INCLUDE.matcher(trimmed);
             if (include.matches()) {
                 String header = include.group(1);
-                if (language == Language.C && Set.of("iostream", "string", "vector", "cstdint").contains(header)) {
+                if (language == Language.C && HEADER_MAPPINGS.supportsInput(Language.CPP, header)
+                        && !HEADER_MAPPINGS.supportsInput(Language.C, header)) {
                     diagnostics.add(Diagnostic.at(com.tascode.codebridge.diagnostic.Severity.ERROR, "CB-PREPROC-HEADER-LANGUAGE",
                             "Header '" + header + "' is only supported for C++ source.", SourceSpan.point(lineNumber, column)));
-                } else if (SUPPORTED_HEADERS.contains(header)) includes.add(header);
+                } else if (HEADER_MAPPINGS.supportsInput(language, header)) includes.add(header);
                 else diagnostics.add(Diagnostic.at(com.tascode.codebridge.diagnostic.Severity.ERROR, "CB-PREPROC-UNSUPPORTED-INCLUDE", "Header '" + header + "' is not supported by the preprocessor.", SourceSpan.point(lineNumber, column)));
+                output.append(blank(line));
+                continue;
+            }
+            Matcher localInclude = LOCAL_INCLUDE.matcher(trimmed);
+            if (localInclude.matches()) {
+                diagnostics.add(Diagnostic.at(com.tascode.codebridge.diagnostic.Severity.ERROR, "CB-PREPROC-LOCAL-HEADER-UNSUPPORTED",
+                        "Project header '" + localInclude.group(1) + "' cannot be resolved in single-file conversion. Paste the required declarations into the source or convert the complete project together.",
+                        SourceSpan.point(lineNumber, column)));
                 output.append(blank(line));
                 continue;
             }

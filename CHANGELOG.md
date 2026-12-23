@@ -1,6 +1,46 @@
 # Changelog
 
+## Unreleased
+
+- Native C++ array output now also recognizes positive integer arithmetic bounds such as `int values[50 + 1]`. Added constant evaluation and compile regression tests.
+
+- Fixed-size C arrays now generate native C++ arrays such as `int a[51]`. Runtime-sized C arrays, Java arrays, and C++ vectors retain vector output. Added a compile and native-array round-trip regression. The full Maven suite passed with 205 integration tests and 7 environment-dependent skips.
+
+- C-to-C++ now converts matching numeric `scanf` reads into indexed local array elements (for example, `scanf("%d", &a[i])` becomes `cin >> a[i]`) when the index is side-effect free. Unsupported formats such as `%c` preserve the C runtime call and address expression. Added compile-checked positive and fallback regressions.
+
+- Verified indexed-array input changes: the `CodeBridgePipelineTest` class passed with 168 tests, 0 failures, 0 errors, and 27 environment-dependent skips.
+
+- C++ generation now emits `using namespace std;` after include directives and renders standard-library names without repeated `std::` prefixes. Namespace text in literals and comments is preserved. Added an integration regression test and updated Java-to-C++ output documentation.
+
+- Added C++-to-C compile coverage for default boolean stream output, confirming that C receives the same numeric `0`/`1` representation and that `std::endl` still emits a newline.
+
+- C++-to-C now lowers standalone `std::cin` extraction chains for local `int`, `short`, C-width `long`, `float`, `double`, and `char` values into typed `scanf` calls. Character input uses leading format whitespace to preserve stream extraction's whitespace skipping. String and unsupported destination types receive diagnostics. Added positive C compiler and negative diagnostic tests.
+
+- Verified C++-to-C input changes with the complete Maven reactor: 235 tests, 0 failures, 0 errors, and 7 Docker-dependent skips. Preserved zero-initialization metadata on existing vector-to-array lowerings while routing the new input rule.
+
+- C-to-C++ now maps standalone numeric `scanf` formats `%d`, `%f`, and `%lf` into `std::cin` reads when each destination is a matching local scalar. Character and other unsupported formats stay on the C I/O path to avoid changing whitespace behavior. Added compile-checked positive and fallback tests.
+
+- Added C-to-C++ regressions for matching `float`/`double` `scanf` destinations and mismatched destination fallback. Full Maven reactor: 233 tests, 0 failures, 0 errors, 7 environment-dependent skips.
+
+- C-to-C++ now converts `%ld` only for a C `long` argument to C++ stream output. A mismatched type is rejected by format analysis rather than emitting invalid or behavior-changing code. Added compile and negative diagnostic coverage.
+
+- C-to-C++ now also maps the C `%i` integer output conversion to `std::cout` for supported `int` and `short` values; compile coverage was added.
+
+- C-to-C++ numeric `scanf` now also maps `%ld` to stream extraction for local C `long` destinations; unmatched formats stay on the C runtime path. Added compile regression coverage.
+
+- C-to-C++ converts standalone `puts("literal")` calls to `std::cout << "literal" << std::endl`, dropping the now-unneeded C `stdio.h` include. Other `puts` argument forms stay on the C runtime path. Added a generated-C++ compile regression.
+
+- C/C++ `main` now keeps its language-defined implicit success return when converted to Java, so valid programs that omit `return 0;` are accepted. Java generation omits redundant primitive defaults and regroups adjacent same-type declarations when a conservative control-flow pass proves assignment precedes every read. The C++ sample now emits `int a, b, c, t;`, compiles, and runs with matching output.
+
+- C++ input now recognizes the common GNU `<bits/stdc++.h>` umbrella include. Same-language output preserves it; C and Java targets remove the directive, while unsupported APIs remain subject to their normal diagnostics. Added focused coverage for all three destinations. Full Maven reactor: 227 tests, 0 failures, 0 errors, 7 skips.
+
 Meaningful changes are recorded here. This project has not yet adopted tagged releases; entries describe repository work and do not imply a published version.
+
+## 2026-12-22 — Unreleased
+
+- C++-to-C now lowers supported local primitive `std::vector(size)` arrays to zero-filled C variable-length arrays, retains `for`/`while`/`do-while` loops, converts supported scalar `std::cout` chains to typed `printf` calls, and maps `std::endl` to `putchar`. Negative constant vector sizes and unsupported string behavior receive diagnostics. Read-only local `std::string` literals/default-empty values can be printed as C strings.
+- Standard C/C++ header recognition and target mapping now come from `header-files.properties`. C and C++ headers are preserved, mapped, or removed for all six routes; generated C from `std::int8_t` uses `int8_t` and `<stdint.h>`. Quoted project-local includes receive a clear single-file limitation diagnostic instead of a generic directive error. Full offline Maven suite passed: 189 tests, 0 failures, 0 errors, and 17 environment-dependent skips.
+- C++ `swap`/`std::swap` from `<algorithm>` now lowers to `std::swap` in C++ output or a small byte-copy helper in C output, limited to matching primitive mutable lvalues. Non-lvalues and Java targets receive explicit diagnostics. The generated C example compiled with GCC. Full reactor tests passed: 225 tests, 0 failures, 0 errors, and 7 Docker-dependent skips.
 
 ## 2026-11-04 — Unreleased
 
@@ -53,6 +93,9 @@ Meaningful changes are recorded here. This project has not yet adopted tagged re
 
 ## 2026-12-14 — Unreleased
 
+- C++ → C now lowers loops, primitive vector locals to zero-initialized C variable-length arrays, scalar `std::cout` output to typed `printf` calls, and a restricted read-only local `std::string` output subset. Unsupported string mutation/comparison/ownership cases get stable diagnostics; negative vector sizes fail and dynamic sizes warn about stack allocation differences.
+- Added positive generated-C tests for vectors, arrays, loops, stream output, and read-only strings, plus negative tests for string mutation and comparison. C compiler checks are skipped when no local C compiler is available.
+- Verification: full offline Maven suite passed with 186 tests, 0 failures, 0 errors, and 17 skips. Compiler-dependent C/C++ and Docker checks were unavailable in this environment.
 - Java code generation now emits concise entry-point input with a local `Scanner`, direct reads, compact precedence-safe expressions and conditions, merged declaration/read statements, and `println` for newline output. Helper-method input retains defensive checks when required by the existing semantics.
 - Added a nested-loop Java generation regression test and updated generated Java golden expectations for redundant-parenthesis removal.
 - Focused Java-generation tests passed (5 tests). Full offline Maven suite passed with 183 tests, 0 failures, 0 errors, and 7 Docker-dependent skips.

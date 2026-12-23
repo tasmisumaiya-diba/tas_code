@@ -26,6 +26,15 @@ class CodeBridgePipelineTest {
         String errors = new String(compiler.getErrorStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
         assertEquals(0, compiler.waitFor(), errors + "\n" + source);
     }
+    private void compileC(String source) throws Exception {
+        Process compiler;
+        try { compiler = new ProcessBuilder("gcc", "-x", "c", "-std=c17", "-fsyntax-only", "-").start(); }
+        catch (java.io.IOException unavailable) { org.junit.jupiter.api.Assumptions.assumeTrue(false, "gcc is not installed"); return; }
+        compiler.getOutputStream().write(source.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        compiler.getOutputStream().close();
+        String errors = new String(compiler.getErrorStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        assertEquals(0, compiler.waitFor(), errors + "\n" + source);
+    }
     @Test void cToCRoundTripPreservesProgramStructure() {
         var result = convert(Language.C, Language.C, "int main() { int x = 1 + 2 * 3; return x; }");
         assertTrue(result.successful(), () -> result.diagnostics().toString());
@@ -63,8 +72,8 @@ class CodeBridgePipelineTest {
         String generated = cpp.output().orElseThrow();
         assertTrue(generated.contains("#include <cstdint>"), generated);
         assertTrue(generated.contains("#include <vector>"), generated);
-        assertTrue(generated.contains("std::int8_t clamp(std::int8_t input)"), generated);
-        assertTrue(generated.contains("std::vector<std::int8_t> values(2)"), generated);
+        assertTrue(generated.contains("int8_t clamp(int8_t input)"), generated);
+        assertTrue(generated.contains("vector<int8_t> values(2)"), generated);
         var validation = new com.tascode.codebridge.validation.CompilerValidationService().validate(Language.CPP, generated);
         if (validation.status() != com.tascode.codebridge.validation.ValidationStatus.COMPILER_UNAVAILABLE) assertTrue(validation.successful(), () -> validation.diagnostics().toString());
         var roundTrip = convert(Language.CPP, Language.JAVA, generated);
@@ -106,6 +115,76 @@ class CodeBridgePipelineTest {
         assertTrue(generated.contains("byte[] values = new byte[2]"), generated);
         var validation = new com.tascode.codebridge.validation.CompilerValidationService().validate(Language.JAVA, generated);
         if (validation.status() != com.tascode.codebridge.validation.ValidationStatus.COMPILER_UNAVAILABLE) assertTrue(validation.successful(), () -> validation.diagnostics().toString());
+    }
+
+    @Test void cppVectorsLoopsAndConsoleOutputConvertToCompilableC() throws Exception {
+        String source = "#include <iostream>\n#include <vector>\nint main() { int n = 3; std::vector<int> values(n); "
+                + "for (int i = 0; i < n; ++i) values[i] = i + 1; int sum = 0; int i = 0; "
+                + "while (i < n) { sum += values[i]; ++i; } do { --i; } while (i > 0); "
+                + "std::cout << sum << std::endl; return 0; }";
+        var result = convert(Language.CPP, Language.C, source);
+        assertTrue(result.successful(), () -> result.diagnostics().toString());
+        assertTrue(result.diagnostics().stream().anyMatch(d -> d.code().equals("CB-CPP-C-ARRAY-STACK-LIMIT")), result.diagnostics().toString());
+        String generated = result.output().orElseThrow();
+        assertFalse(generated.contains("#include <iostream>"), generated);
+        assertFalse(generated.contains("std::vector"), generated);
+        assertTrue(generated.contains("int values[__codebridge_size_values > 0 ? __codebridge_size_values : 1]"), generated);
+        assertTrue(generated.contains("for ("), generated);
+        assertTrue(generated.contains("while ("), generated);
+        assertTrue(generated.contains("do {"), generated);
+        assertTrue(generated.contains("printf(\"%d\", sum);"), generated);
+        assertTrue(generated.contains("putchar('\\n');"), generated);
+        compileC(generated);
+
+        var negativeSize = convert(Language.CPP, Language.C, "#include <vector>\nint value() { std::vector<int> values(-1); return 0; }");
+        assertFalse(negativeSize.successful());
+        assertTrue(negativeSize.diagnostics().stream().anyMatch(d -> d.code().equals("CB-CPP-C-ARRAY-NEGATIVE-SIZE")), negativeSize.diagnostics().toString());
+    }
+
+    @Test void cppReadOnlyStringLiteralsAndPrintingConvertToCompilableC() throws Exception {
+        String source = "#include <iostream>\n#include <string>\nint main() { std::string name = \"Ada\"; "
+                + "std::string empty; std::cout << \"Hello \" << name << \"!\" << std::endl; return 0; }";
+        var result = convert(Language.CPP, Language.C, source);
+        assertTrue(result.successful(), () -> result.diagnostics().toString());
+        String generated = result.output().orElseThrow();
+        assertTrue(generated.contains("const char * name = \"Ada\";"), generated);
+        assertTrue(generated.contains("const char * empty = \"\";"), generated);
+        assertTrue(generated.contains("printf(\"%s\", name);"), generated);
+        compileC(generated);
+    }
+
+    @Test void cppConsoleInputConvertsToTypedCScanfCalls() throws Exception {
+        String source = "#include <iostream>\nint main() { int count; short small; long total; float rate; double precise; char letter; "
+                + "std::cin >> count >> small >> total >> rate >> precise >> letter; return 0; }";
+        var result = convert(Language.CPP, Language.C, source);
+        assertTrue(result.successful(), () -> result.diagnostics().toString());
+        String generated = result.output().orElseThrow();
+        assertTrue(generated.contains("scanf(\"%d\", &count);"), generated);
+        assertTrue(generated.contains("scanf(\"%hd\", &small);"), generated);
+        assertTrue(generated.contains("scanf(\"%ld\", &total);"), generated);
+        assertTrue(generated.contains("scanf(\"%f\", &rate);"), generated);
+        assertTrue(generated.contains("scanf(\"%lf\", &precise);"), generated);
+        assertTrue(generated.contains("scanf(\" %c\", &letter);"), generated);
+        assertFalse(generated.contains("std::cin"), generated);
+        assertFalse(generated.contains("#include <iostream>"), generated);
+        compileC(generated);
+    }
+
+    @Test void cppConsoleInputRejectsStringsForTheCTarget() {
+        var result = convert(Language.CPP, Language.C,
+                "#include <iostream>\n#include <string>\nint main() { std::string word; std::cin >> word; return 0; }");
+        assertFalse(result.successful());
+        assertTrue(result.diagnostics().stream().anyMatch(d -> d.code().equals("CB-INPUT-CIN-TYPE")),
+                result.diagnostics().toString());
+    }
+
+    @Test void cppStringMutationAndComparisonAreRejectedForC() {
+        var mutation = convert(Language.CPP, Language.C, "#include <string>\nvoid edit() { std::string value = \"a\"; value = \"b\"; }");
+        assertFalse(mutation.successful());
+        assertTrue(mutation.diagnostics().stream().anyMatch(d -> d.code().equals("CB-CPP-C-STRING-OPERATION")), mutation.diagnostics().toString());
+        var comparison = convert(Language.CPP, Language.C, "#include <string>\nbool same() { std::string value = \"a\"; return value == \"a\"; }");
+        assertFalse(comparison.successful());
+        assertTrue(comparison.diagnostics().stream().anyMatch(d -> d.code().equals("CB-CPP-C-STRING-OPERATION")), comparison.diagnostics().toString());
     }
 
     @Test void cMainBecomesRunnableJavaEntryPoint() throws Exception {
@@ -162,7 +241,7 @@ class CodeBridgePipelineTest {
             String generated = nativeResult.output().orElseThrow();
             assertTrue(generated.contains("main("), generated);
             if (target == Language.C) assertTrue(generated.contains("printf("), generated);
-            else assertTrue(generated.contains("std::cout"), generated);
+            else assertTrue(generated.contains("cout"), generated);
             assertTrue(generated.contains("first + second"), generated);
             assertTrue(generated.contains("return 0;"), generated);
             var validator = new com.tascode.codebridge.validation.CompilerValidationService()
@@ -182,7 +261,7 @@ class CodeBridgePipelineTest {
         assertFalse(cpp.contains("#include <stdio.h>"), cpp);
         assertFalse(cpp.contains("#include <string>"), cpp);
         assertFalse(cpp.contains("int main();"), cpp);
-        assertTrue(cpp.contains("std::cout << \"Sum = \" << (first + second);"), cpp);
+        assertTrue(cpp.contains("cout << \"Sum = \" << (first + second);"), cpp);
         var validation = new com.tascode.codebridge.validation.CompilerValidationService().validate(Language.CPP, cpp);
         if (validation.status() != com.tascode.codebridge.validation.ValidationStatus.COMPILER_UNAVAILABLE)
             assertTrue(validation.successful(), () -> validation.diagnostics().toString());
@@ -190,14 +269,90 @@ class CodeBridgePipelineTest {
         var lineOutput = convert(Language.C, Language.CPP,
                 "int main() { int value = 2; printf(\"value=%d\\n\", value); return 0; }");
         assertTrue(lineOutput.successful(), () -> lineOutput.diagnostics().toString());
-        assertTrue(lineOutput.output().orElseThrow().contains("std::cout << \"value=\" << value << '\\n';"),
+        assertTrue(lineOutput.output().orElseThrow().contains("cout << \"value=\" << value << '\\n';"),
                 lineOutput.output().orElseThrow());
 
         var textAndCharacter = convert(Language.C, Language.CPP,
                 "int main() { printf(\"%s%c\", \"A\", 'B'); return 0; }");
         assertTrue(textAndCharacter.successful(), () -> textAndCharacter.diagnostics().toString());
-        assertTrue(textAndCharacter.output().orElseThrow().contains("std::cout << \"A\" << 'B';"),
+        assertTrue(textAndCharacter.output().orElseThrow().contains("cout << \"A\" << 'B';"),
                 textAndCharacter.output().orElseThrow());
+    }
+
+    @Test void cPutsStringLiteralConvertsToIdiomaticCppStreamOutput() throws Exception {
+        var result = convert(Language.C, Language.CPP,
+                "#include <stdio.h>\nint main() { puts(\"hello\"); return 0; }");
+        assertTrue(result.successful(), () -> result.diagnostics().toString());
+        String generated = result.output().orElseThrow();
+        assertTrue(generated.contains("cout << \"hello\" << endl;"), generated);
+        assertTrue(generated.contains("#include <iostream>"), generated);
+        assertFalse(generated.contains("#include <stdio.h>"), generated);
+        assertFalse(generated.contains("puts("), generated);
+        compileCpp(generated);
+    }
+
+    @Test void cNumericScanfReadsConvertToCppStreamExtraction() throws Exception {
+        var result = convert(Language.C, Language.CPP,
+                "#include <stdio.h>\nint main() { int a, b; scanf(\"%d %d\", &a, &b); printf(\"%d\\n\", a + b); return 0; }");
+        assertTrue(result.successful(), () -> result.diagnostics().toString());
+        String generated = result.output().orElseThrow();
+        assertTrue(generated.contains("cin >> a;"), generated);
+        assertTrue(generated.contains("cin >> b;"), generated);
+        assertTrue(generated.contains("cout"), generated);
+        assertFalse(generated.contains("scanf("), generated);
+        assertFalse(generated.contains("#include <stdio.h>"), generated);
+        compileCpp(generated);
+    }
+
+    @Test void cFloatingAndLongScanfReadsConvertOnlyWhenDestinationsMatch() throws Exception {
+        var matching = convert(Language.C, Language.CPP,
+                "#include <stdio.h>\nint main() { float ratio; double precise; long count; scanf(\"%f %lf %ld\", &ratio, &precise, &count); return 0; }");
+        assertTrue(matching.successful(), () -> matching.diagnostics().toString());
+        String generated = matching.output().orElseThrow();
+        assertTrue(generated.contains("cin >> ratio;"), generated);
+        assertTrue(generated.contains("cin >> precise;"), generated);
+        assertTrue(generated.contains("cin >> count;"), generated);
+        assertFalse(generated.contains("scanf("), generated);
+        compileCpp(generated);
+
+        var mismatched = convert(Language.C, Language.CPP,
+                "#include <stdio.h>\nint main() { int value; scanf(\"%lf\", &value); return 0; }");
+        assertTrue(mismatched.successful(), () -> mismatched.diagnostics().toString());
+        assertTrue(mismatched.output().orElseThrow().contains("scanf(\"%lf\", &value)"),
+                mismatched.output().orElseThrow());
+    }
+
+    @Test void cScanfCharacterFormatStaysOnCCompatPathForCpp() throws Exception {
+        var result = convert(Language.C, Language.CPP,
+                "#include <stdio.h>\nint main() { char value; scanf(\"%c\", &value); return 0; }");
+        assertTrue(result.successful(), () -> result.diagnostics().toString());
+        String generated = result.output().orElseThrow();
+        assertTrue(generated.contains("scanf(\"%c\", &value)"), generated);
+        assertTrue(generated.contains("#include <stdio.h>"), generated);
+        compileCpp(generated);
+    }
+
+    @Test void cLongIntegerPrintfConvertsToCppStreamOutput() throws Exception {
+        var integer = convert(Language.C, Language.CPP,
+                "#include <stdio.h>\nint main() { int value = 42; printf(\"%i\\n\", value); return 0; }");
+        assertTrue(integer.successful(), () -> integer.diagnostics().toString());
+        assertTrue(integer.output().orElseThrow().contains("cout << value << '\\n';"), integer.output().orElseThrow());
+        compileCpp(integer.output().orElseThrow());
+
+        var result = convert(Language.C, Language.CPP,
+                "#include <stdio.h>\nint main() { long total = 123456789L; printf(\"%ld\\n\", total); return 0; }");
+        assertTrue(result.successful(), () -> result.diagnostics().toString());
+        String generated = result.output().orElseThrow();
+        assertTrue(generated.contains("cout << total << '\\n';"), generated);
+        assertFalse(generated.contains("printf("), generated);
+        assertFalse(generated.contains("#include <stdio.h>"), generated);
+        compileCpp(generated);
+
+        var mismatched = convert(Language.C, Language.CPP,
+                "#include <stdio.h>\nint main() { int total = 1; printf(\"%ld\", total); return 0; }");
+        assertFalse(mismatched.successful());
+        assertTrue(mismatched.diagnostics().stream().anyMatch(d -> d.code().equals("CB-IO-FORMAT-ARG-TYPE")),
+                mismatched.diagnostics().toString());
     }
 
     @Test void generatedNonzeroJavaLauncherExitStatusConvertsBackToC() {
@@ -330,13 +485,38 @@ class CodeBridgePipelineTest {
         assertTrue(javaToCpp.successful(), () -> javaToCpp.diagnostics().toString());
         assertTrue(javaToCpp.output().orElseThrow().contains("long long echo(long long value)"), javaToCpp.output().orElseThrow());
     }
+    @Test void cFixedSizeArraysRemainNativeCppArrays() throws Exception {
+        var conversion = convert(Language.C, Language.CPP,
+                "#include <stdio.h>\nint main() { int a[51]; int i; for (i=0; i<2; i++) scanf(\"%d\", &a[i]); return 0; }");
+        assertTrue(conversion.successful(), () -> conversion.diagnostics().toString());
+        String generated = conversion.output().orElseThrow();
+        assertTrue(generated.contains("int a[51];"), generated);
+        assertTrue(generated.contains("cin >> a[i];"), generated);
+        assertFalse(generated.contains("#include <vector>"), generated);
+        compileCpp(generated);
+        var roundTrip = convert(Language.CPP, Language.CPP,
+                "int main() { int a[51]; a[0] = 1; return a[0]; }");
+        assertTrue(roundTrip.successful(), () -> roundTrip.diagnostics().toString());
+        assertTrue(roundTrip.output().orElseThrow().contains("int a[51];"), roundTrip.output().orElseThrow());
+    }
+
+    @Test void cConstantExpressionBoundsGenerateNativeCppArrays() throws Exception {
+        var conversion = convert(Language.C, Language.CPP,
+                "int main() { int values[50 + 1]; values[0] = 7; return values[0]; }");
+        assertTrue(conversion.successful(), () -> conversion.diagnostics().toString());
+        String generated = conversion.output().orElseThrow();
+        assertTrue(generated.contains("int values[(50 + 1)];"), generated);
+        assertFalse(generated.contains("#include <vector>"), generated);
+        compileCpp(generated);
+    }
+
     @Test void cRuntimeSizedArraysAndLoopsConvertToCppVectorsAndCompile() {
         String source = "int sum(int count) { int values[count]; for (int i = 0; i < count; i++) { values[i] = i + 1; } return values[0] + values[count - 1]; }";
         var conversion = convert(Language.C, Language.CPP, source);
         assertTrue(conversion.successful(), () -> conversion.diagnostics().toString());
         String generated = conversion.output().orElseThrow();
         assertTrue(generated.contains("#include <vector>"), generated);
-        assertTrue(generated.contains("std::vector<int> values(count)"), generated);
+        assertTrue(generated.contains("vector<int> values(count)"), generated);
         var validation = new com.tascode.codebridge.validation.CompilerValidationService().validate(Language.CPP, generated);
         if (validation.status() != com.tascode.codebridge.validation.ValidationStatus.COMPILER_UNAVAILABLE) assertTrue(validation.successful(), () -> validation.diagnostics().toString());
     }
@@ -641,7 +821,7 @@ class CodeBridgePipelineTest {
         assertTrue(converted.successful(), () -> converted.diagnostics().toString());
         String cpp = converted.output().orElseThrow();
         assertTrue(cpp.contains("#include <vector>"), cpp);
-        assertTrue(cpp.contains("std::vector<int> values(size);"), cpp);
+        assertTrue(cpp.contains("vector<int> values(size);"), cpp);
         var validation = new com.tascode.codebridge.validation.CompilerValidationService().validate(Language.CPP, cpp);
         if (validation.status() != com.tascode.codebridge.validation.ValidationStatus.COMPILER_UNAVAILABLE)
             assertTrue(validation.successful(), () -> validation.diagnostics().toString());
@@ -652,7 +832,7 @@ class CodeBridgePipelineTest {
                 "class Values { public static int sum() { int[] values = {2, 3, 5}; return values[0] + values[1] + values[2]; } }");
         assertTrue(converted.successful(), () -> converted.diagnostics().toString());
         String cpp = converted.output().orElseThrow();
-        assertTrue(cpp.contains("std::vector<int> values(3);"), cpp);
+        assertTrue(cpp.contains("vector<int> values(3);"), cpp);
         assertTrue(cpp.contains("values[0] = 2"), cpp);
         assertTrue(cpp.contains("values[1] = 3"), cpp);
         assertTrue(cpp.contains("values[2] = 5"), cpp);
@@ -665,17 +845,17 @@ class CodeBridgePipelineTest {
         String cpp = converted.output().orElseThrow();
         assertTrue(cpp.contains("#include <string>"), cpp);
         assertTrue(cpp.contains("#include <vector>"), cpp);
-        assertTrue(cpp.contains("std::vector<std::string> values(2);"), cpp);
+        assertTrue(cpp.contains("vector<string> values(2);"), cpp);
         assertTrue(cpp.contains("(values[0] = \"left\");"), cpp);
         assertTrue(cpp.contains("(values[1] = \"right\");"), cpp);
-        assertTrue(cpp.contains("std::cout << values[1] << std::endl;"), cpp);
+        assertTrue(cpp.contains("cout << values[1] << endl;"), cpp);
     }
     @Test void explicitNewStringArrayInitializerConvertsToCpp() {
         var converted = convert(Language.JAVA, Language.CPP,
                 "class Values { public static String get() { String[] values = new String[]{\"left\", \"right\"}; return values[0]; } }");
         assertTrue(converted.successful(), () -> converted.diagnostics().toString());
         String cpp = converted.output().orElseThrow();
-        assertTrue(cpp.contains("std::vector<std::string> values(2);"), cpp);
+        assertTrue(cpp.contains("vector<string> values(2);"), cpp);
         assertTrue(cpp.contains("(values[0] = \"left\");"), cpp);
         var validation = new com.tascode.codebridge.validation.CompilerValidationService().validate(Language.CPP, cpp);
         if (validation.status() != com.tascode.codebridge.validation.ValidationStatus.COMPILER_UNAVAILABLE)
@@ -694,8 +874,8 @@ class CodeBridgePipelineTest {
                 "class Values { public static int first(int[] values) { int[] copy = new int[2]; copy[0] = values[0]; return copy[0]; } }");
         assertTrue(converted.successful(), () -> converted.diagnostics().toString());
         String cpp = converted.output().orElseThrow();
-        assertTrue(cpp.contains("std::vector<int>& values"), cpp);
-        assertTrue(cpp.contains("std::vector<int> copy(2);"), cpp);
+        assertTrue(cpp.contains("vector<int>& values"), cpp);
+        assertTrue(cpp.contains("vector<int> copy(2);"), cpp);
         assertTrue(cpp.contains("values[0]"), cpp);
         var roundTrip = convert(Language.CPP, Language.JAVA, cpp);
         assertTrue(roundTrip.successful(), () -> roundTrip.diagnostics().toString());
@@ -859,6 +1039,139 @@ class CodeBridgePipelineTest {
         var result = convert(Language.C, Language.C, "#include <stdio.h>\nint answer() { return 42; }");
         assertTrue(result.successful(), () -> result.diagnostics().toString());
         assertTrue(result.output().orElseThrow().startsWith("#include <stdio.h>"));
+    }
+
+    @Test void standardHeaderIncludesAreMappedForAllSixConversionDirections() {
+        var cToCpp = convert(Language.C, Language.CPP,
+                "#include <stdbool.h>\n#include <stdio.h>\nint main() { printf(\"%d\\n\", 7); return 0; }");
+        assertTrue(cToCpp.successful(), () -> cToCpp.diagnostics().toString());
+        assertTrue(cToCpp.output().orElseThrow().contains("#include <iostream>"), cToCpp.output().orElseThrow());
+        assertFalse(cToCpp.output().orElseThrow().contains("#include <stdbool.h>"), cToCpp.output().orElseThrow());
+
+        var cToJava = convert(Language.C, Language.JAVA,
+                "#include <stdio.h>\nint main() { printf(\"%d\\n\", 7); return 0; }");
+        assertTrue(cToJava.successful(), () -> cToJava.diagnostics().toString());
+        assertFalse(cToJava.output().orElseThrow().contains("#include"), cToJava.output().orElseThrow());
+
+        var cppToC = convert(Language.CPP, Language.C,
+                "#include <iostream>\n#include <vector>\nint main() { std::cout << 7 << std::endl; return 0; }");
+        assertTrue(cppToC.successful(), () -> cppToC.diagnostics().toString());
+        assertTrue(cppToC.output().orElseThrow().contains("#include <stdio.h>"), cppToC.output().orElseThrow());
+        assertFalse(cppToC.output().orElseThrow().contains("#include <iostream>"), cppToC.output().orElseThrow());
+        assertFalse(cppToC.output().orElseThrow().contains("#include <vector>"), cppToC.output().orElseThrow());
+
+        var cppToJava = convert(Language.CPP, Language.JAVA,
+                "#include <iostream>\nint main() { std::cout << 7 << std::endl; return 0; }");
+        assertTrue(cppToJava.successful(), () -> cppToJava.diagnostics().toString());
+        assertFalse(cppToJava.output().orElseThrow().contains("#include"), cppToJava.output().orElseThrow());
+
+        var cppSameLanguage = convert(Language.CPP, Language.CPP,
+                "#include <iostream>\nint main() { std::cout << 7 << std::endl; return 0; }");
+        assertTrue(cppSameLanguage.successful(), () -> cppSameLanguage.diagnostics().toString());
+        assertTrue(cppSameLanguage.output().orElseThrow().startsWith("#include <iostream>"), cppSameLanguage.output().orElseThrow());
+
+        var cppFixedWidth = convert(Language.CPP, Language.C,
+                "#include <cstdint>\nstd::int8_t echo(std::int8_t value) { return value; }");
+        assertTrue(cppFixedWidth.successful(), () -> cppFixedWidth.diagnostics().toString());
+        assertTrue(cppFixedWidth.output().orElseThrow().startsWith("#include <stdint.h>"), cppFixedWidth.output().orElseThrow());
+        assertTrue(cppFixedWidth.output().orElseThrow().contains("int8_t echo(int8_t value);"), cppFixedWidth.output().orElseThrow());
+        assertTrue(cppFixedWidth.output().orElseThrow().contains("int8_t echo(int8_t value)"), cppFixedWidth.output().orElseThrow());
+
+        var cSameLanguage = convert(Language.C, Language.C,
+                "#include <stdio.h>\nint main() { printf(\"%d\\n\", 7); return 0; }");
+        assertTrue(cSameLanguage.successful(), () -> cSameLanguage.diagnostics().toString());
+        assertTrue(cSameLanguage.output().orElseThrow().startsWith("#include <stdio.h>"), cSameLanguage.output().orElseThrow());
+    }
+
+    @Test void projectHeaderIncludesAreRejectedWithSingleFileExplanation() {
+        var result = convert(Language.CPP, Language.C,
+                "#include \"project_helpers.hpp\"\nint answer() { return 42; }");
+        assertFalse(result.successful());
+        var diagnostic = result.diagnostics().stream()
+                .filter(item -> item.code().equals("CB-PREPROC-LOCAL-HEADER-UNSUPPORTED")).findFirst().orElseThrow();
+        assertTrue(diagnostic.message().contains("complete project together"), diagnostic.message());
+        assertEquals(1, diagnostic.location().orElseThrow().startLine());
+    }
+
+    @Test void primitiveStdSwapFromAlgorithmHeaderConvertsToCAndKeepsCppSemantics() throws Exception {
+        String source = "#include <algorithm>\nusing namespace std;\nint main() { int values[2]; values[0] = 2; values[1] = 1; swap(values[0], values[1]); return values[0]; }";
+        var result = convert(Language.CPP, Language.C, source);
+        assertTrue(result.successful(), () -> result.diagnostics().toString());
+        String generated = result.output().orElseThrow();
+        assertFalse(generated.contains("#include <algorithm>"), generated);
+        assertTrue(generated.contains("#include <stddef.h>"), generated);
+        assertTrue(generated.contains("__codebridge_swap(&values[0], &values[1], sizeof(values[0]))"), generated);
+        assertTrue(generated.contains("static void __codebridge_swap(void *left, void *right, size_t size)"), generated);
+        compileC(generated);
+
+        var javaTarget = convert(Language.CPP, Language.JAVA, source);
+        assertFalse(javaTarget.successful());
+        assertTrue(javaTarget.diagnostics().stream().anyMatch(item -> item.code().equals("CB-CPP-SWAP-TARGET")),
+                javaTarget.diagnostics().toString());
+    }
+
+    @Test void primitiveSwapRejectsNonLvalueArguments() {
+        var result = convert(Language.CPP, Language.C, "#include <algorithm>\nint swapValues() { int value = 1; swap(value, 2); return value; }");
+        assertFalse(result.successful());
+        assertTrue(result.diagnostics().stream().anyMatch(item -> item.code().equals("CB-CPP-SWAP-LVALUE")),
+                result.diagnostics().toString());
+    }
+
+    @Test void gnuCppUmbrellaHeaderIsAcceptedAndRemovedForLoweredTargets() {
+        String source = "#include <bits/stdc++.h>\nint main() { std::cout << 7 << std::endl; return 0; }";
+        var cpp = convert(Language.CPP, Language.CPP, source);
+        assertTrue(cpp.successful(), () -> cpp.diagnostics().toString());
+        assertTrue(cpp.output().orElseThrow().contains("#include <bits/stdc++.h>"), cpp.output().orElseThrow());
+
+        var c = convert(Language.CPP, Language.C, source);
+        assertTrue(c.successful(), () -> c.diagnostics().toString());
+        assertFalse(c.output().orElseThrow().contains("bits/stdc++.h"), c.output().orElseThrow());
+        assertTrue(c.output().orElseThrow().contains("#include <stdio.h>"), c.output().orElseThrow());
+
+        var java = convert(Language.CPP, Language.JAVA, source);
+        assertTrue(java.successful(), () -> java.diagnostics().toString());
+        assertFalse(java.output().orElseThrow().contains("#include"), java.output().orElseThrow());
+    }
+
+    @Test void cppMultipleCinStatementsAndElseIfChainConvertToJava() throws Exception {
+        String source = "#include <iostream>\nusing namespace std;\nint main(){\n"
+                + "int a,b,c,t;\ncin>>t;\nfor(int i=0;i<t; i++){\n"
+                + "cin>>a;\ncin>>b;\ncin>>c;\n"
+                + "if(a>=b&&a>=c&&(b+c==a)){cout<<\"YES\"<<\"\\n\";}\n"
+                + "else if(b>=a&&b>=c&&(a+c==b)){cout<<\"YES\"<<\"\\n\";}\n"
+                + "else if(c>=a&&c>=b&&(a+b==c)){cout<<\"YES\"<<\"\\n\";}\n"
+                + "else{cout<<\"NO\"<<\"\\n\";}\n} }";
+        var result = convert(Language.CPP, Language.JAVA, source);
+        assertTrue(result.successful(), () -> result.diagnostics().toString());
+        String generated = result.output().orElseThrow();
+        assertTrue(generated.contains("Scanner"), generated);
+        assertTrue(generated.contains("else if"), generated);
+        assertTrue(generated.contains("int a, b, c, t;"), generated);
+        assertTrue(generated.contains("t = input.nextInt();"), generated);
+        Path javaSource = tempDir.resolve("TasCodeGenerated.java");
+        Files.writeString(javaSource, generated);
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "-d", tempDir.toString(), javaSource.toString()), generated);
+        Path javaExecutable = Path.of(System.getProperty("java.home"), "bin", "java.exe");
+        Process program = new ProcessBuilder(javaExecutable.toString(), "-cp", tempDir.toString(), "TasCodeGenerated").start();
+        program.getOutputStream().write("3\n3 1 2\n3 2 1\n2 2 5\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        program.getOutputStream().close();
+        String output = new String(program.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        String errors = new String(program.getErrorStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+        assertEquals(0, program.waitFor(), errors);
+        assertEquals("YES\nYES\nNO\n", output.replace("\r\n", "\n"));
+    }
+
+    @Test void cHeaderIncludesAreMappedToCppHeadersOnlyWhenTheGeneratedCodeNeedsThem() {
+        var boolOnly = convert(Language.C, Language.CPP,
+                "#include <stdbool.h>\nbool enabled() { return true; }");
+        assertTrue(boolOnly.successful(), () -> boolOnly.diagnostics().toString());
+        assertFalse(boolOnly.output().orElseThrow().contains("stdbool.h"), boolOnly.output().orElseThrow());
+
+        var math = convert(Language.C, Language.CPP,
+                "#include <math.h>\ndouble identity(double value) { return value; }");
+        assertTrue(math.successful(), () -> math.diagnostics().toString());
+        assertTrue(math.output().orElseThrow().contains("#include <math.h>"), math.output().orElseThrow());
     }
 
     @Test void loopControlOutsideLoopsIsRejectedWithLocations() {
@@ -1093,7 +1406,7 @@ class CodeBridgePipelineTest {
             assertTrue(result.successful(), () -> target + ": " + result.diagnostics());
             String generated = result.output().orElseThrow();
             if (target == Language.CPP) {
-                assertTrue(generated.contains("std::cout << \"line\" << '\\n'"), generated);
+                assertTrue(generated.contains("cout << \"line\" << '\\n'"), generated);
                 assertTrue(generated.contains("\\\"quoted\\\""), generated);
             } else {
                 assertTrue(generated.contains("line\\n\\\"quoted\\\""), generated);
@@ -1223,7 +1536,7 @@ class CodeBridgePipelineTest {
         var result = convert(Language.JAVA, Language.CPP,
                 "class Text { static String first() { return \"A\"; } static String joined() { return first() + \"B\"; } }");
         assertTrue(result.successful(), () -> result.diagnostics().toString());
-        assertTrue(result.output().orElseThrow().contains("std::string joined()"));
+        assertTrue(result.output().orElseThrow().contains("string joined()"));
     }
     @Test void unaryNegationPromotesNarrowIntegerValuesToInt() {
         var narrowing = convert(Language.C, Language.JAVA,
@@ -1424,18 +1737,58 @@ class CodeBridgePipelineTest {
         int exit = ToolProvider.getSystemJavaCompiler().run(null, null, null, "-d", classes.toString(), sourceFile.toString());
         assertEquals(0, exit, generated);
     }
-    @Test void cScanfWithMultipleDestinationsConvertsToCppAndCompiles() {
+    @Test void cScanfWithMultipleDestinationsConvertsToCppAndCompiles() throws Exception {
         String source = "#include <stdio.h>\nint main() { int a, b; scanf(\"%d %d\", &a, &b); printf(\"Sum = %d\", a + b); return 0; }";
         var result = convert(Language.C, Language.CPP, source);
         assertTrue(result.successful(), () -> result.diagnostics().toString());
         String generated = result.output().orElseThrow();
-        assertTrue(generated.contains("#include <stdio.h>"), generated);
-        assertTrue(generated.contains("scanf(\"%d %d\", &a, &b)"), generated);
+        assertFalse(generated.contains("#include <stdio.h>"), generated);
+        assertFalse(generated.contains("scanf("), generated);
+        assertTrue(generated.contains("cin >> a;"), generated);
+        assertTrue(generated.contains("cin >> b;"), generated);
         assertTrue(generated.contains("#include <iostream>"), generated);
-        assertTrue(generated.contains("std::cout << \"Sum = \" << (a + b);"), generated);
-        var compilation = new com.tascode.codebridge.validation.CompilerValidationService().validate(Language.CPP, generated);
-        if (compilation.status() != com.tascode.codebridge.validation.ValidationStatus.COMPILER_UNAVAILABLE)
-            assertTrue(compilation.successful(), () -> compilation.diagnostics().toString());
+        assertTrue(generated.contains("cout << \"Sum = \" << (a + b);"), generated);
+        compileCpp(generated);
+    }
+
+    @Test void cScanfIntoIndexedNumericArrayElementsConvertsToCppAndCompiles() throws Exception {
+        String source = "#include <stdio.h>\nint main() { int n, k, i, ref, sum; int a[51]; sum=0; "
+                + "scanf(\"%d %d\", &n, &k); for(i=0; i<n; i++) { scanf(\"%d\", &a[i]); } "
+                + "ref=a[k-1]; for(i=0; i<n; i++) { if(a[i]>0&&a[i]>=ref) sum=sum+1; } "
+                + "printf(\"%d\",sum); return 0; }";
+        var result = convert(Language.C, Language.CPP, source);
+
+        assertTrue(result.successful(), () -> result.diagnostics().toString());
+        String generated = result.output().orElseThrow();
+        assertTrue(generated.contains("cin >> a[i];"), generated);
+        assertFalse(generated.contains("scanf("), generated);
+        assertTrue(generated.contains("int a[51];"), generated);
+        compileCpp(generated);
+    }
+
+    @Test void cScanfIntoIndexedCharacterArrayStaysOnCCompatPath() throws Exception {
+        var result = convert(Language.C, Language.CPP,
+                "#include <stdio.h>\nint main() { char letters[8]; int index = 0; scanf(\"%c\", &letters[index]); return 0; }");
+
+        assertTrue(result.successful(), () -> result.diagnostics().toString());
+        String generated = result.output().orElseThrow();
+        assertTrue(generated.contains("scanf(\"%c\", &letters[index])"), generated);
+        assertTrue(generated.contains("#include <stdio.h>"), generated);
+        compileCpp(generated);
+    }
+
+    @Test void cppBooleanOutputKeepsDefaultNumericFormattingInC() throws Exception {
+        String source = "#include <iostream>\nint main() { bool yes = true; bool no = false; "
+                + "std::cout << yes << std::endl << no; return 0; }";
+        var result = convert(Language.CPP, Language.C, source);
+
+        assertTrue(result.successful(), () -> result.diagnostics().toString());
+        String generated = result.output().orElseThrow();
+        assertTrue(generated.contains("_Bool yes = 1;"), generated);
+        assertTrue(generated.contains("printf(\"%d\", yes);"), generated);
+        assertTrue(generated.contains("printf(\"%d\", no);"), generated);
+        assertTrue(generated.contains("putchar('\\n');"), generated);
+        compileC(generated);
     }
 
     @Test void javaScannerParityProgramConvertsToCAndCppIdioms() {
@@ -1461,9 +1814,9 @@ class CodeBridgePipelineTest {
         String cppCode = cpp.output().orElseThrow();
         assertTrue(cppCode.contains("#include <iostream>"), cppCode);
         assertTrue(cppCode.contains("int n;"), cppCode);
-        assertTrue(cppCode.contains("std::cin >> n;"), cppCode);
-        assertTrue(cppCode.contains("std::cout << \"Even\" << std::endl;"), cppCode);
-        assertTrue(cppCode.contains("std::cout << \"Odd\" << std::endl;"), cppCode);
+        assertTrue(cppCode.contains("cin >> n;"), cppCode);
+        assertTrue(cppCode.contains("cout << \"Even\" << endl;"), cppCode);
+        assertTrue(cppCode.contains("cout << \"Odd\" << endl;"), cppCode);
         assertFalse(cppCode.contains("Scanner"), cppCode);
         var cppValidation = new com.tascode.codebridge.validation.CompilerValidationService().validate(Language.CPP, cppCode);
         if (cppValidation.status() != com.tascode.codebridge.validation.ValidationStatus.COMPILER_UNAVAILABLE)
@@ -1474,8 +1827,8 @@ class CodeBridgePipelineTest {
                 + "if (n % 2 == 0) System.out.println(\"Even\"); else System.out.println(\"Odd\"); sc.close(); } }";
         var compact = convert(Language.JAVA, Language.CPP, compactSource);
         assertTrue(compact.successful(), () -> compact.diagnostics().toString());
-        assertTrue(compact.output().orElseThrow().contains("std::cin >> n;"), compact.output().orElseThrow());
-        assertTrue(compact.output().orElseThrow().contains("std::cout << \"Odd\" << std::endl;"), compact.output().orElseThrow());
+        assertTrue(compact.output().orElseThrow().contains("cin >> n;"), compact.output().orElseThrow());
+        assertTrue(compact.output().orElseThrow().contains("cout << \"Odd\" << endl;"), compact.output().orElseThrow());
         var compactValidation = new com.tascode.codebridge.validation.CompilerValidationService()
                 .validate(Language.CPP, compact.output().orElseThrow());
         if (compactValidation.status() != com.tascode.codebridge.validation.ValidationStatus.COMPILER_UNAVAILABLE)
@@ -1498,7 +1851,7 @@ class CodeBridgePipelineTest {
         assertTrue(c.diagnostics().stream().anyMatch(d -> d.code().equals("CB-JAVA-SCANNER-UNSUPPORTED")), c.diagnostics().toString());
         var cpp = convert(Language.JAVA, Language.CPP, source);
         assertTrue(cpp.successful(), () -> cpp.diagnostics().toString());
-        assertTrue(cpp.output().orElseThrow().contains("std::cin >> value;"), cpp.output().orElseThrow());
+        assertTrue(cpp.output().orElseThrow().contains("cin >> value;"), cpp.output().orElseThrow());
     }
 
     @Test void javaScannerStringTokenConvertsToCppStringInput() throws Exception {
@@ -1508,9 +1861,9 @@ class CodeBridgePipelineTest {
         assertTrue(result.successful(), () -> result.diagnostics().toString());
         String generated = result.output().orElseThrow();
         assertTrue(generated.contains("#include <string>"), generated);
-        assertTrue(generated.contains("std::string word;"), generated);
-        assertTrue(generated.contains("std::cin >> word;"), generated);
-        assertTrue(generated.contains("std::cout << word << std::endl;"), generated);
+        assertTrue(generated.contains("string word;"), generated);
+        assertTrue(generated.contains("cin >> word;"), generated);
+        assertTrue(generated.contains("cout << word << endl;"), generated);
         compileCpp(generated);
         var c = convert(Language.JAVA, Language.C, source);
         assertFalse(c.successful());
@@ -1527,10 +1880,10 @@ class CodeBridgePipelineTest {
         assertTrue(generated.contains("long long count;"), generated);
         assertTrue(generated.contains("float rate;"), generated);
         assertTrue(generated.contains("double total;"), generated);
-        assertTrue(generated.contains("std::cin >> count;"), generated);
-        assertTrue(generated.contains("std::cin >> rate;"), generated);
-        assertTrue(generated.contains("std::cin >> total;"), generated);
-        assertTrue(generated.contains("std::cout << (rate + total) << std::endl;"), generated);
+        assertTrue(generated.contains("cin >> count;"), generated);
+        assertTrue(generated.contains("cin >> rate;"), generated);
+        assertTrue(generated.contains("cin >> total;"), generated);
+        assertTrue(generated.contains("cout << (rate + total) << endl;"), generated);
         compileCpp(generated);
     }
 
@@ -1548,7 +1901,7 @@ class CodeBridgePipelineTest {
         assertTrue(generated.contains("double d = 2.5;"), generated);
         assertTrue(generated.contains("char c = 'A';"), generated);
         assertTrue(generated.contains("bool ok = true;"), generated);
-        assertTrue(generated.contains("std::cout << std::boolalpha << ok << std::endl;"), generated);
+        assertTrue(generated.contains("cout << boolalpha << ok << endl;"), generated);
         compileCpp(generated);
     }
 
@@ -1653,7 +2006,7 @@ class CodeBridgePipelineTest {
                 "class Console { public static int show() { System.out.printf(\"%d\", 7); System.out.println(\"ready\"); return 0; } }");
         assertTrue(javaToCpp.successful(), () -> javaToCpp.diagnostics().toString());
         assertTrue(javaToCpp.output().orElseThrow().contains("printf(\"%d\", 7)"));
-        assertTrue(javaToCpp.output().orElseThrow().contains("std::cout << \"ready\" << std::endl"));
+        assertTrue(javaToCpp.output().orElseThrow().contains("cout << \"ready\" << endl"));
     }
     @Test void dockerSandboxCanCompareCAndGeneratedJavaWhenDockerIsAvailable() {
         String source = "#include <stdio.h>\nint main() { printf(\"42\\n\"); return 0; }";
@@ -1858,11 +2211,11 @@ class CodeBridgePipelineTest {
         var cpp = convert(Language.CPP, Language.CPP, input);
         assertTrue(cpp.successful(), () -> cpp.diagnostics().toString());
         assertTrue(cpp.output().orElseThrow().contains("#include <iostream>"), cpp.output().orElseThrow());
-        assertTrue(cpp.output().orElseThrow().contains("std::cout << \"value=\" << value << std::endl"), cpp.output().orElseThrow());
+        assertTrue(cpp.output().orElseThrow().contains("cout << \"value=\" << value << endl"), cpp.output().orElseThrow());
 
         var c = convert(Language.CPP, Language.C, input);
-        assertFalse(c.successful());
-        assertTrue(c.diagnostics().stream().anyMatch(d -> d.code().equals("CB-IO-COUT-TARGET")), c.diagnostics().toString());
+        assertTrue(c.successful(), () -> c.diagnostics().toString());
+        assertTrue(c.output().orElseThrow().contains("printf(\"%s\", \"value=\");"), c.output().orElseThrow());
         var invalidPlacement = convert(Language.CPP, Language.JAVA, "int show() { int value = std::cout << 1; return value; }");
         assertFalse(invalidPlacement.successful());
         assertTrue(invalidPlacement.diagnostics().stream().anyMatch(d -> d.code().equals("CB-IO-COUT-CONTEXT")), invalidPlacement.diagnostics().toString());
@@ -1931,10 +2284,10 @@ class CodeBridgePipelineTest {
                 "class Printer { static void show(int count, char letter) { System.out.print(\"value=\"); System.out.print(count); System.out.println(count); System.out.print(letter); System.out.println(); } }");
         assertTrue(javaToCpp.successful(), () -> javaToCpp.diagnostics().toString());
         String cpp = javaToCpp.output().orElseThrow();
-        assertTrue(cpp.contains("std::cout << \"value=\""), cpp);
-        assertTrue(cpp.contains("std::cout << count"), cpp);
-        assertTrue(cpp.contains("std::cout << count << std::endl"), cpp);
-        assertTrue(cpp.contains("std::cout << letter"), cpp);
+        assertTrue(cpp.contains("cout << \"value=\""), cpp);
+        assertTrue(cpp.contains("cout << count"), cpp);
+        assertTrue(cpp.contains("cout << count << endl"), cpp);
+        assertTrue(cpp.contains("cout << letter"), cpp);
         var cppCompile = new com.tascode.codebridge.validation.CompilerValidationService().validate(Language.CPP, cpp);
         if (cppCompile.status() != com.tascode.codebridge.validation.ValidationStatus.COMPILER_UNAVAILABLE)
             assertTrue(cppCompile.successful(), () -> cppCompile.diagnostics().toString());
@@ -1964,14 +2317,14 @@ class CodeBridgePipelineTest {
         var unsupportedCpp = convert(Language.JAVA, Language.CPP,
                 "class Printer { static void show(boolean value) { System.out.print(value); } }");
         assertTrue(unsupportedCpp.successful(), () -> unsupportedCpp.diagnostics().toString());
-        assertTrue(unsupportedCpp.output().orElseThrow().contains("std::cout << std::boolalpha << value;"),
+        assertTrue(unsupportedCpp.output().orElseThrow().contains("cout << boolalpha << value;"),
                 unsupportedCpp.output().orElseThrow());
     }
     @Test void javaAndCppStringsConvertWithinTheSupportedTypeSubset() throws Exception {
         String javaInput = "class Text { public static String join(String left, String right) { return left + right; } }";
         var toCpp = convert(Language.JAVA, Language.CPP, javaInput);
         assertTrue(toCpp.successful(), () -> toCpp.diagnostics().toString());
-        assertTrue(toCpp.output().orElseThrow().contains("std::string join(std::string left, std::string right)"), toCpp.output().orElseThrow());
+        assertTrue(toCpp.output().orElseThrow().contains("string join(string left, string right)"), toCpp.output().orElseThrow());
         assertTrue(toCpp.output().orElseThrow().contains("#include <string>"), toCpp.output().orElseThrow());
 
         var toJava = convert(Language.CPP, Language.JAVA, "#include <string>\nstd::string join(std::string left, std::string right) { std::string value = left + right; return value; }");
@@ -1980,7 +2333,7 @@ class CodeBridgePipelineTest {
         assertTrue(javaOutput.contains("public static String join(String left, String right)"), javaOutput);
         var cppRoundTrip = convert(Language.CPP, Language.CPP, "#include <string>\nstd::string join(std::string left, std::string right) { return left + right; }");
         assertTrue(cppRoundTrip.successful(), () -> cppRoundTrip.diagnostics().toString());
-        assertTrue(cppRoundTrip.output().orElseThrow().contains("std::string join(std::string left, std::string right)"), cppRoundTrip.output().orElseThrow());
+        assertTrue(cppRoundTrip.output().orElseThrow().contains("string join(string left, string right)"), cppRoundTrip.output().orElseThrow());
         Path sourceFile = tempDir.resolve("TasCodeGenerated.java");
         Path classes = Files.createDirectory(tempDir.resolve("string-classes"));
         Files.writeString(sourceFile, javaOutput);
@@ -2002,6 +2355,17 @@ class CodeBridgePipelineTest {
         var validation = new com.tascode.codebridge.validation.CompilerValidationService().validate(Language.CPP, cpp);
         if (validation.status() != com.tascode.codebridge.validation.ValidationStatus.COMPILER_UNAVAILABLE)
             assertTrue(validation.successful(), () -> validation.diagnostics().toString());
+    }
+
+    @Test void generatedCppUsesStdNamespaceOnceAndPreservesNamespaceTextInLiterals() {
+        var result = convert(Language.JAVA, Language.CPP,
+                "public class Main { public static void main(String[] args) { System.out.println(\"std::cout\"); } }");
+
+        assertTrue(result.successful(), () -> result.diagnostics().toString());
+        String generated = result.output().orElseThrow();
+        assertTrue(generated.contains("using namespace std;"), generated);
+        assertTrue(generated.contains("cout << \"std::cout\" << endl;"), generated);
+        assertFalse(generated.contains("std::cout <<"), generated);
     }
     @Test void javaPrimitiveStaticFieldsLowerToCppTranslationUnitState() {
         var converted = convert(Language.JAVA, Language.CPP,
@@ -2061,6 +2425,8 @@ class CodeBridgePipelineTest {
         assertTrue(methodsCpp.contains("return __codebridge_java_string_length(value);"), methodsCpp);
         assertTrue(methodsCpp.contains("return value.empty();"), methodsCpp);
         var methodsValidation = new com.tascode.codebridge.validation.CompilerValidationService().validate(Language.CPP, methodsCpp);
+        org.junit.jupiter.api.Assumptions.assumeTrue(methodsValidation.status() != com.tascode.codebridge.validation.ValidationStatus.COMPILER_UNAVAILABLE,
+                "g++ is not installed for the C++ compile check");
         assertEquals(com.tascode.codebridge.validation.ValidationStatus.VALID, methodsValidation.status(), methodsValidation.diagnostics().toString());
         var unequal = convert(Language.CPP, Language.JAVA, "bool different(string left, string right) { return left != right; }");
         assertTrue(unequal.successful(), () -> unequal.diagnostics().toString());
@@ -2069,6 +2435,8 @@ class CodeBridgePipelineTest {
         assertFalse(invalidEquals.successful());
         assertTrue(invalidEquals.diagnostics().stream().anyMatch(d -> d.code().equals("CB-STRING-EQUALS-TYPE")), invalidEquals.diagnostics().toString());
         var cppValidation = new com.tascode.codebridge.validation.CompilerValidationService().validate(Language.CPP, javaToCpp.output().orElseThrow());
+        org.junit.jupiter.api.Assumptions.assumeTrue(cppValidation.status() != com.tascode.codebridge.validation.ValidationStatus.COMPILER_UNAVAILABLE,
+                "g++ is not installed for the C++ compile check");
         assertEquals(com.tascode.codebridge.validation.ValidationStatus.VALID, cppValidation.status(), cppValidation.diagnostics().toString());
 
         var identityComparison = convert(Language.JAVA, Language.CPP, "class Text { public static boolean same(String left, String right) { return left == right; } }");

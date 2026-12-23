@@ -21,6 +21,8 @@ public final class CGenerator implements LanguageGenerator {
         if (!generated.successful() || !(root instanceof Program program) || program.functions().isEmpty()) return generated;
 
         String source = generated.source();
+        boolean needsPrimitiveSwap = source.contains("__codebridge_swap(");
+        if (needsPrimitiveSwap && !source.contains("#include <stddef.h>")) source = "#include <stddef.h>\n" + source;
         int insertion = 0;
         while (source.startsWith("#include ", insertion)) {
             int newline = source.indexOf('\n', insertion);
@@ -29,6 +31,15 @@ public final class CGenerator implements LanguageGenerator {
         }
         StringBuilder output = new StringBuilder(source.substring(0, insertion));
         if (insertion > 0) output.append('\n');
+        if (needsPrimitiveSwap) {
+            output.append("static void __codebridge_swap(void *left, void *right, size_t size) {\n")
+                    .append("    unsigned char *a = (unsigned char *) left;\n")
+                    .append("    unsigned char *b = (unsigned char *) right;\n")
+                    .append("    for (size_t i = 0; i < size; ++i) {\n")
+                    .append("        unsigned char temporary = a[i]; a[i] = b[i]; b[i] = temporary;\n")
+                    .append("    }\n")
+                    .append("}\n\n");
+        }
         boolean declarations = program.functions().stream().anyMatch(function -> !function.name().equals("main"));
         for (FunctionDeclaration function : program.functions()) {
             if (!function.name().equals("main")) output.append(prototype(function)).append('\n');
@@ -53,6 +64,7 @@ public final class CGenerator implements LanguageGenerator {
     private String cType(String type) {
         return switch (type) {
             case "c-long" -> "long";
+            case "byte" -> "int8_t";
             case "bool" -> "_Bool";
             case "string", "String" -> "char*";
             default -> type;

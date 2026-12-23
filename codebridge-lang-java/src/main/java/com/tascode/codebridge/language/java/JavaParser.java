@@ -416,7 +416,7 @@ public final class JavaParser implements LanguageParser {
         java.util.Map<String, String> parameterTypes = new java.util.HashMap<>();
         for (int i = 0; i < declarations.length; i++) {
             var parameterType = member.parameterTypes().get(i);
-            if (!supportedInstanceValueType(parameterType) || parameterType.name().equals("void"))
+            if (!supportedInstanceValueType(parameterType) || List.of("void", "String").contains(parameterType.name()))
                 throw new IllegalArgumentException("Only primitive constructor parameters are supported.");
             Matcher name = Pattern.compile("([A-Za-z_$][\\w$]*)\\s*$").matcher(declarations[i]);
             if (!name.find()) throw new IllegalArgumentException("Cannot resolve constructor parameter name.");
@@ -501,7 +501,7 @@ public final class JavaParser implements LanguageParser {
             String memberSyntax = maskCommentsAndLiterals(memberSource);
             String qualifiedAccessCheck = memberSyntax.replaceAll(
                     "\\bSystem\\s*\\.\\s*out\\s*\\.\\s*(?:print|println|printf)\\s*(?=\\()", " ");
-            if (Pattern.compile("\\bString\\b|\\b[A-Za-z_$][\\w$]*\\s*\\.\\s*[A-Za-z_$][\\w$]*")
+            if (Pattern.compile("\\b[A-Za-z_$][\\w$]*\\s*\\.\\s*[A-Za-z_$][\\w$]*")
                     .matcher(qualifiedAccessCheck).find()) {
                 diagnostics.add(Diagnostic.at(Severity.ERROR, "CB-JAVA-INSTANCE-MEMBER-ACCESS-UNSUPPORTED",
                         "Instance methods support primitive state, same-class calls, and basic System.out output; other Java library calls and qualified member access need explicit mappings.", member.sourceSpan()));
@@ -515,7 +515,7 @@ public final class JavaParser implements LanguageParser {
             if (member.type().isEmpty() || !supportedInstanceValueType(member.type().orElseThrow())
                     || member.parameterTypes().stream().anyMatch(type -> !supportedInstanceValueType(type))) {
                 diagnostics.add(Diagnostic.at(Severity.ERROR, "CB-JAVA-INSTANCE-METHOD-TYPE-UNSUPPORTED",
-                        "Instance methods currently support primitive return and parameter types only.", member.sourceSpan()));
+                        "Instance methods currently support primitive and non-null String return and parameter types only.", member.sourceSpan()));
                 continue;
             }
             int match = -1;
@@ -551,16 +551,20 @@ public final class JavaParser implements LanguageParser {
         for (int i = 0; i < function.parameters().size(); i++) {
             var sourceType = member.parameterTypes().get(i);
             if (sourceType.arrayDimensions() != 0 || !sourceType.typeArguments().isEmpty()) return false;
-            String expected = sourceType.name().equals("boolean") ? "bool" : sourceType.name();
-            if (!function.parameters().get(i).type().equals(expected)) return false;
+            String expected = normalizedJavaValueType(sourceType.name());
+            if (!normalizedJavaValueType(function.parameters().get(i).type()).equals(expected)) return false;
         }
-        String expectedReturn = member.type().map(type -> type.name().equals("boolean") ? "bool" : type.name()).orElse("");
-        return function.returnType().equals(expectedReturn);
+        String expectedReturn = member.type().map(type -> normalizedJavaValueType(type.name())).orElse("");
+        return normalizedJavaValueType(function.returnType()).equals(expectedReturn);
     }
 
     private boolean supportedInstanceValueType(com.tascode.codebridge.ir.TypeReference type) {
         return type.arrayDimensions() == 0 && type.typeArguments().isEmpty()
-                && List.of("byte", "short", "int", "long", "float", "double", "char", "boolean", "void", "bool").contains(type.name());
+                && List.of("byte", "short", "int", "long", "float", "double", "char", "boolean", "void", "bool", "String").contains(type.name());
+    }
+
+    private String normalizedJavaValueType(String type) {
+        return switch (type) { case "boolean" -> "bool"; case "String" -> "string"; default -> type; };
     }
 
     private String sourceSlice(String source, SourceSpan span) {

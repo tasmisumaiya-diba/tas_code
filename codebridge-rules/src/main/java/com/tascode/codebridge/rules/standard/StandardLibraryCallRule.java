@@ -41,7 +41,23 @@ public final class StandardLibraryCallRule implements ConversionRule {
             return new FunctionDeclaration(function.irVersion(), function.sourceSpan(), function.returnType(), function.name(),
                     function.parameters(), (BlockStatement) rewriteStatement(function.body(), context, locals));
         }).toList();
-        return new Program(program.irVersion(), program.sourceSpan(), functions, program.includes(), program.globals(), program.enums(), program.classes());
+        List<ClassDeclaration> classes = program.classes();
+        if (context.from() == Language.JAVA && context.to() == Language.CPP) {
+            classes = program.classes().stream().map(type -> {
+                List<MethodDeclaration> methods = type.methods().stream().map(method -> {
+                    Map<String, String> locals = new HashMap<>();
+                    type.fields().forEach(field -> locals.put(field.name(), field.type().name()));
+                    method.parameters().forEach(parameter -> locals.put(parameter.name(), parameter.type()));
+                    return new MethodDeclaration(method.irVersion(), method.sourceSpan(), method.name(), method.returnType(),
+                            method.parameters(), method.typeParameters(), method.thrownTypes(), method.modifiers(),
+                            method.body().map(body -> (BlockStatement) rewriteStatement(body, context, locals)));
+                }).toList();
+                return new ClassDeclaration(type.irVersion(), type.sourceSpan(), type.name(), type.kind(), type.modifiers(),
+                        type.visibility(), type.typeParameters(), type.superclass(), type.interfaces(), type.fields(),
+                        type.constructors(), methods, type.nestedTypes());
+            }).toList();
+        }
+        return new Program(program.irVersion(), program.sourceSpan(), functions, program.includes(), program.globals(), program.enums(), classes);
     }
 
     private Statement rewriteStatement(Statement statement, RuleContext context, Map<String, String> locals) {
@@ -357,7 +373,10 @@ public final class StandardLibraryCallRule implements ConversionRule {
     }
 
     private String typeOf(Expression expression, Map<String, String> locals) {
-        if (expression instanceof NameExpression name) return locals.getOrDefault(name.name(), "unknown");
+        if (expression instanceof NameExpression name) {
+            String type = locals.getOrDefault(name.name(), "unknown");
+            return type.equals("String") ? "string" : type;
+        }
         if (expression instanceof LiteralExpression literal) {
             if (literal.value() instanceof String) return "string";
             if (literal.value() instanceof Character) return "char";

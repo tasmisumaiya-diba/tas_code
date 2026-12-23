@@ -91,6 +91,28 @@ class JavaNativeEnhancementsTest {
         compareWhenAvailable(source, Language.CPP, output, "");
     }
 
+    @Test void stringInstanceMethodsAndConsoleOutputToCpp() {
+        String source = """
+                public class Greeter {
+                    public String echo(String name) {
+                        System.out.println(name);
+                        return name;
+                    }
+                    public static void main(String[] args) {
+                        Greeter greeter = new Greeter();
+                        String result = greeter.echo("hello");
+                        System.out.println(result);
+                    }
+                }
+                """;
+        var result = CodeBridge.createPipeline().convert(Language.JAVA, Language.CPP, source);
+        assertTrue(result.successful(), result.diagnostics().toString());
+        String output = result.output().orElseThrow();
+        assertTrue(output.contains("#include <string>"), output);
+        assertCompiles(Language.CPP, output);
+        compareWhenAvailable(source, Language.CPP, output, "");
+    }
+
     private void assertCompiles(Language language, String source) {
         var result = new CompilerValidationService().validate(language, source);
         Assumptions.assumeTrue(result.status() != ValidationStatus.COMPILER_UNAVAILABLE, "Compiler unavailable");

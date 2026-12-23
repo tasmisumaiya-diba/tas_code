@@ -94,12 +94,18 @@ public final class ScanfAnalyzer {
             return;
         }
         for (Expression argument : call.arguments()) {
-            if (!(argument instanceof NameExpression name)) {
+            String rawType;
+            if (argument instanceof NameExpression name) {
+                rawType = types.getOrDefault(name.name(), "unknown");
+            } else if (target == Language.C && argument instanceof ArrayAccessExpression access
+                    && access.array() instanceof NameExpression array && safeIndex(access.index())) {
+                String arrayType = types.getOrDefault(array.name(), "unknown");
+                rawType = arrayType.endsWith("[]") ? arrayType.substring(0, arrayType.length() - 2) : "unknown";
+            } else {
                 diagnostics.add(Diagnostic.at(Severity.ERROR, "CB-INPUT-CIN-UNSUPPORTED",
-                        "C++ std::cin extraction currently supports named scalar variables only.", argument.sourceSpan()));
+                        "C++ std::cin to C requires a scalar variable or local array element with a side-effect-free index.", argument.sourceSpan()));
                 continue;
             }
-            String rawType = types.getOrDefault(name.name(), "unknown");
             String type = normalize(rawType);
             boolean supported = target == Language.C
                     ? Set.of("int", "short", "float", "double", "char").contains(type) || rawType.equals("c-long")
@@ -108,9 +114,18 @@ public final class ScanfAnalyzer {
                 diagnostics.add(Diagnostic.at(Severity.ERROR, "CB-INPUT-CIN-TYPE",
                         target == Language.C
                                 ? "C++ std::cin to C supports local int, float, double, char, and C-width long variables; strings and wider C++ long types are unsupported."
-                                : "C++ std::cin extraction requires a declared int, float, double, char, or string variable.", name.sourceSpan()));
+                                : "C++ std::cin extraction requires a declared int, float, double, char, or string variable.", argument.sourceSpan()));
             }
         }
+    }
+
+    private boolean safeIndex(Expression expression) {
+        if (expression instanceof NameExpression || expression instanceof LiteralExpression) return true;
+        if (expression instanceof UnaryExpression unary)
+            return Set.of("+", "-", "~").contains(unary.operator()) && safeIndex(unary.operand());
+        if (expression instanceof BinaryExpression binary)
+            return safeIndex(binary.left()) && safeIndex(binary.right());
+        return false;
     }
     private void validateScanf(CallExpression call, boolean standalone, Map<String, String> types, List<Diagnostic> diagnostics) {
         if (!standalone || call.arguments().size() != 2 || !(call.arguments().getFirst() instanceof LiteralExpression format)

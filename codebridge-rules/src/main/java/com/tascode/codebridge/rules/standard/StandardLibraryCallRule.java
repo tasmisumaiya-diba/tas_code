@@ -128,8 +128,7 @@ public final class StandardLibraryCallRule implements ConversionRule {
         if (call.arguments().isEmpty()) return null;
         List<Statement> reads = new ArrayList<>();
         for (Expression argument : call.arguments()) {
-            if (!(argument instanceof NameExpression target)) return null;
-            String type = locals.get(target.name());
+            String type = scanfDestinationType(argument, locals);
             String format = switch (type == null ? "" : type) {
                 case "int" -> "%d";
                 case "short" -> "%hd";
@@ -141,7 +140,7 @@ public final class StandardLibraryCallRule implements ConversionRule {
             };
             if (format == null) return null;
             CallExpression scanf = new CallExpression(call.irVersion(), call.sourceSpan(), "scanf",
-                    List.of(new LiteralExpression(call.irVersion(), call.sourceSpan(), format), target));
+                    List.of(new LiteralExpression(call.irVersion(), call.sourceSpan(), format), argument));
             reads.add(new ExpressionStatement(call.irVersion(), call.sourceSpan(), scanf));
         }
         return new BlockStatement(call.irVersion(), call.sourceSpan(), reads);
@@ -186,7 +185,10 @@ public final class StandardLibraryCallRule implements ConversionRule {
 
     /** Returns the scalar input type for a local scalar or a safely indexed local one-dimensional array. */
     private String scanfDestinationType(Expression destination, Map<String, String> locals) {
-        if (destination instanceof NameExpression name) return locals.get(name.name());
+        if (destination instanceof NameExpression name) {
+            String type = locals.get(name.name());
+            return type != null && !type.startsWith("array:") && !type.endsWith("[]") ? type : null;
+        }
         if (destination instanceof ArrayAccessExpression access && access.array() instanceof NameExpression array
                 && isSideEffectFree(access.index())) {
             String declaredType = locals.get(array.name());

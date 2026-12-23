@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- C++ → C now translates `cin` into indexed local array elements using typed `scanf` calls. Index expressions with side effects receive a diagnostic. Added positive compile and negative regression tests.
+
 - Native C++ array output now also recognizes positive integer arithmetic bounds such as `int values[50 + 1]`. Added constant evaluation and compile regression tests.
 
 - Fixed-size C arrays now generate native C++ arrays such as `int a[51]`. Runtime-sized C arrays, Java arrays, and C++ vectors retain vector output. Added a compile and native-array round-trip regression. The full Maven suite passed with 205 integration tests and 7 environment-dependent skips.

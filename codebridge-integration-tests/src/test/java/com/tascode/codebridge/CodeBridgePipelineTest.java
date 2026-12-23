@@ -170,6 +170,25 @@ class CodeBridgePipelineTest {
         compileC(generated);
     }
 
+    @Test void cppIndexedConsoleInputConvertsToTypedCScanf() throws Exception {
+        String source = "#include <iostream>\nint main() { int values[51]; double rates[4]; int i=0; "
+                + "cin >> values[i] >> rates[i + 1]; return 0; }";
+        var result = convert(Language.CPP, Language.C, source);
+        assertTrue(result.successful(), () -> result.diagnostics().toString());
+        String generated = result.output().orElseThrow();
+        assertTrue(generated.contains("scanf(\"%d\", &values[i]);"), generated);
+        assertTrue(generated.contains("scanf(\"%lf\", &rates[(i + 1)]);"), generated);
+        compileC(generated);
+    }
+
+    @Test void cppIndexedConsoleInputRejectsSideEffectsForC() {
+        var result = convert(Language.CPP, Language.C,
+                "#include <iostream>\nint main() { int values[4]; int i=0; cin >> values[i++]; return 0; }");
+        assertFalse(result.successful());
+        assertTrue(result.diagnostics().stream().anyMatch(d -> d.code().equals("CB-INPUT-CIN-UNSUPPORTED")),
+                result.diagnostics().toString());
+    }
+
     @Test void cppConsoleInputRejectsStringsForTheCTarget() {
         var result = convert(Language.CPP, Language.C,
                 "#include <iostream>\n#include <string>\nint main() { std::string word; std::cin >> word; return 0; }");

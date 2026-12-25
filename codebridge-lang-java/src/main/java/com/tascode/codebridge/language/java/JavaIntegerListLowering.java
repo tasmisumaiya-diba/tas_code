@@ -35,19 +35,17 @@ final class JavaIntegerListLowering {
             Matcher uses = use.matcher(syntax);
             while (uses.find()) {
                 if (uses.start() >= declarations.start() && uses.end() <= declarations.end()) continue;
-                Matcher operation = Pattern.compile("\\s*\\.\\s*(add|get|size|isEmpty)\\s*\\(")
+                Matcher operation = Pattern.compile("\\s*\\.\\s*(add|get|set|remove|contains|size|isEmpty)\\s*\\(")
                         .matcher(syntax.substring(uses.end()));
                 if (!operation.lookingAt()) return unsupported(source, "List aliases and escaping references are unsupported.");
                 String method = operation.group(1);
                 int open = uses.end() + operation.end() - 1;
-                if (method.equals("get")) {
-                    String prefix = syntax.substring(0, uses.start());
-                    if (!Pattern.compile("\\bint\\s+[A-Za-z_$][\\w$]*\\s*=\\s*$").matcher(prefix).find())
-                        return unsupported(source, "Read list elements into an int local to make unboxing explicit.");
-                }
                 String marker = switch (method) {
                     case "add" -> "__codebridge_list_add";
                     case "get" -> "__codebridge_list_get";
+                    case "set" -> "__codebridge_list_set";
+                    case "remove" -> "__codebridge_list_remove";
+                    case "contains" -> "__codebridge_list_contains";
                     case "size" -> "__codebridge_list_size";
                     default -> "__codebridge_list_empty";
                 };

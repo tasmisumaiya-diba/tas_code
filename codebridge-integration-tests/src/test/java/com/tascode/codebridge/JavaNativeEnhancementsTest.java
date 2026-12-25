@@ -168,6 +168,35 @@ class JavaNativeEnhancementsTest {
         assertFalse(c.successful());
     }
 
+    @Test void integerListMutationAndLookupToCpp() {
+        String source = """
+                import java.util.ArrayList;
+                import java.util.List;
+                public class Main {
+                    public static void main(String[] args) {
+                        List<Integer> values = new ArrayList<>();
+                        values.add(10);
+                        values.add(20);
+                        int previous = values.set(1, 30);
+                        boolean contains = values.contains(30);
+                        int removed = values.remove(0);
+                        System.out.println(previous);
+                        System.out.println(contains);
+                        System.out.println(removed);
+                        System.out.println(values.get(0));
+                    }
+                }
+                """;
+        var result = CodeBridge.createPipeline().convert(Language.JAVA, Language.CPP, source);
+        assertTrue(result.successful(), result.diagnostics().toString());
+        String output = result.output().orElseThrow();
+        assertTrue(output.contains("codeBridgeJavaListSet"), output);
+        assertTrue(output.contains("codeBridgeJavaListRemove"), output);
+        assertTrue(output.contains("codeBridgeJavaListContains"), output);
+        assertCompiles(Language.CPP, output);
+        compareWhenAvailable(source, Language.CPP, output, "");
+    }
+
     @Test void rejectsEscapingIntegerList() {
         var result = CodeBridge.createPipeline().convert(Language.JAVA, Language.CPP, """
                 import java.util.List;

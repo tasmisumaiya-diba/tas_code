@@ -289,7 +289,9 @@ public final class FunctionCallAnalyzer {
                     return;
                 }
                 if (call.callee().equals("__codebridge_list_create")) return;
-                int expected = Set.of("__codebridge_list_add", "__codebridge_list_get").contains(call.callee()) ? 2 : 1;
+                int expected = call.callee().equals("__codebridge_list_set") ? 3
+                        : Set.of("__codebridge_list_add", "__codebridge_list_get", "__codebridge_list_remove",
+                                "__codebridge_list_contains").contains(call.callee()) ? 2 : 1;
                 if (call.arguments().size() != expected || !typeOf(call.arguments().getFirst(), locals, functions).equals("__codebridge_int_list")) {
                     error("CB-JAVA-LIST-ARGUMENT", "Invalid integer list operation.", call, diagnostics);
                     return;
@@ -731,8 +733,8 @@ boolean puts = call.callee().equals("puts");
         } else if (expression instanceof AssignmentExpression assignment) return typeOf(assignment.target(), locals, functions);
         else if (expression instanceof UpdateExpression update) return typeOf(update.target(), locals, functions);
         else if (expression instanceof CallExpression call) {
-            if (Set.of("__codebridge_list_get", "__codebridge_list_size").contains(call.callee())) return "int";
-            if (Set.of("__codebridge_list_add", "__codebridge_list_empty").contains(call.callee())) return "bool";
+            if (Set.of("__codebridge_list_get", "__codebridge_list_size", "__codebridge_list_set", "__codebridge_list_remove").contains(call.callee())) return "int";
+            if (Set.of("__codebridge_list_add", "__codebridge_list_empty", "__codebridge_list_contains").contains(call.callee())) return "bool";
             if (call.callee().equals("__codebridge_array_length")) return "int";
             if (call.callee().equals("Math.abs") && call.arguments().size() == 1) {
                 String argument = typeOf(call.arguments().getFirst(), locals, functions);

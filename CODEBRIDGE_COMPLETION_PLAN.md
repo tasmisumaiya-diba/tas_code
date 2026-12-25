@@ -8,8 +8,13 @@ dispatch. These are restricted subsets, with the exact limits documented in
 [Java-to-C++ support](docs/java-to-cpp-support.md). General collections,
 exception cleanup, stateful hierarchies and generic inheritance remain open.
 
-The full offline Maven suite passed with Clang verification required.
-The integration module reported 243 tests, zero failures, errors or skips.
+The list subset also supports indexed `set` and `remove` plus `contains`.
+Its focused Java-to-C++ test compiled the generated C++; Docker runtime
+comparison was skipped because Docker was unavailable to that test process.
+
+The current full offline Maven suite passed with 244 tests, zero failures and
+39 Docker-dependent skips. The focused list test compiled generated C++ but
+its runtime comparison was also skipped because Docker was unavailable.
 
 **Audit date:** 2026-11-04  
 **Scope:** Read-only technical audit plus this document. No implementation files were changed for this audit. Existing uncommitted repository changes were present and were left untouched.

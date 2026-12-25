@@ -279,8 +279,24 @@ public final class FunctionCallAnalyzer {
             }
         } else if (expression instanceof CallExpression call) {
             if (call.callee().startsWith("__codebridge_new_")) {
-                if (source != Language.JAVA || target != Language.CPP || !call.arguments().isEmpty())
-                    error("CB-JAVA-HIERARCHY-TARGET", "Hierarchy objects require the C++ target and a no-argument constructor.", call, diagnostics);
+                if (source != Language.JAVA || target != Language.CPP) {
+                    error("CB-JAVA-HIERARCHY-TARGET", "Hierarchy objects require the C++ target.", call, diagnostics);
+                    return;
+                }
+                String className = call.callee().substring("__codebridge_new_".length());
+                List<FunctionDeclaration> constructors = functions.values().stream()
+                        .filter(function -> function.name().equals(className)
+                                || function.name().startsWith(className + "#"))
+                        .toList();
+                CallExpression constructorCall = new CallExpression(call.irVersion(), call.sourceSpan(),
+                        className, call.arguments());
+                if (constructors.isEmpty()) {
+                    if (!call.arguments().isEmpty())
+                        error("CB-JAVA-CONSTRUCTOR-ARGUMENT", "The selected Java class has only an implicit no-argument constructor.", call, diagnostics);
+                } else if (resolveFunction(constructorCall, functions, locals, source, target) == null) {
+                    error("CB-JAVA-CONSTRUCTOR-ARGUMENT", "No supported constructor matches the object creation arguments.", call, diagnostics);
+                }
+                call.arguments().forEach(argument -> visitExpression(argument, functions, locals, source, target, diagnostics));
                 return;
             }
             if (call.callee().startsWith("__codebridge_list_")) {

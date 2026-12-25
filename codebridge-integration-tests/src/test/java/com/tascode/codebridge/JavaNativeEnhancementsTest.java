@@ -235,6 +235,33 @@ class JavaNativeEnhancementsTest {
         compareWhenAvailable(source, Language.CPP, output, "");
     }
 
+    @Test void primitiveStateAndParameterizedConstructorsWorkInHierarchy() {
+        String source = """
+                interface Value { int value(); }
+                abstract class Base implements Value {
+                    protected int base = 4;
+                    public Base() { this.base = 4; }
+                    public abstract int value();
+                }
+                public class Main extends Base {
+                    private int extra;
+                    public Main(int extra) { this.extra = extra; }
+                    @Override public int value() { return base + extra; }
+                    public static void main(String[] args) {
+                        Value value = new Main(38);
+                        System.out.println(value.value());
+                    }
+                }
+                """;
+        var result = CodeBridge.createPipeline().convert(Language.JAVA, Language.CPP, source);
+        assertTrue(result.successful(), result.diagnostics().toString());
+        String output = result.output().orElseThrow();
+        assertTrue(output.contains("Main(int extra)"), output);
+        assertTrue(output.contains("make_shared<Main>(38)"), output);
+        assertCompiles(Language.CPP, output);
+        compareWhenAvailable(source, Language.CPP, output, "");
+    }
+
     private void assertCompiles(Language language, String source) {
         var result = new CompilerValidationService().validate(language, source);
         Assumptions.assumeTrue(result.status() != ValidationStatus.COMPILER_UNAVAILABLE, "Compiler unavailable");

@@ -168,9 +168,42 @@ public final class JavaParser implements LanguageParser {
                         || !type.nestedTypes().isEmpty())
                     throw new IllegalArgumentException("Only non-generic top-level classes and interfaces are supported.");
                 var methods = new java.util.ArrayList<com.tascode.codebridge.ir.MethodDeclaration>();
+                var fields = new java.util.ArrayList<com.tascode.codebridge.ir.FieldDeclaration>();
+                var constructors = new java.util.ArrayList<com.tascode.codebridge.ir.ConstructorDeclaration>();
                 for (var member : type.members()) {
-                    if (!member.kind().equals("METHOD") || member.name().equals("<init>"))
-                        throw new IllegalArgumentException("Hierarchy fields and explicit constructors are not yet supported.");
+                    if (member.kind().equals("FIELD")) {
+                        if (type.kind().equals("INTERFACE") || member.modifiers().contains("static")
+                                || member.modifiers().contains("final") || member.type().isEmpty()
+                                || !hierarchyScalar(member.type().orElseThrow(), false)
+                                || !(member.modifiers().contains("public") || member.modifiers().contains("protected")
+                                || member.modifiers().contains("private")))
+                            throw new IllegalArgumentException("Hierarchy fields must be accessible mutable primitive instance fields.");
+                        Optional<com.tascode.codebridge.ir.Expression> initializer = Optional.empty();
+                        if (member.initializerSource().isPresent()) {
+                            var value = parseStaticFieldLiteral(member.type().orElseThrow().name(),
+                                    member.initializerSource().orElseThrow(), member.sourceSpan());
+                            if (value == null || !isStaticFieldLiteralCompatible(member.type().orElseThrow().name(), value))
+                                throw new IllegalArgumentException("Hierarchy field initializers must be compatible primitive literals.");
+                            initializer = Optional.of(value);
+                        }
+                        String fieldType = member.type().orElseThrow().name().equals("boolean")
+                                ? "bool" : member.type().orElseThrow().name();
+                        fields.add(new com.tascode.codebridge.ir.FieldDeclaration(1, member.sourceSpan(), member.name(),
+                                new com.tascode.codebridge.ir.TypeReference(1, member.sourceSpan(), fieldType),
+                                member.modifiers(), initializer));
+                        continue;
+                    }
+                    if (member.kind().equals("METHOD") && member.name().equals("<init>")) {
+                        if (type.kind().equals("INTERFACE"))
+                            throw new IllegalArgumentException("Interfaces cannot declare constructors.");
+                        if (!(member.modifiers().contains("public") || member.modifiers().contains("protected")
+                                || member.modifiers().contains("private")))
+                            throw new IllegalArgumentException("Declare hierarchy constructors public, protected or private.");
+                        constructors.add(lowerConstructor(sourceSlice(source, member.sourceSpan()), member, type));
+                        continue;
+                    }
+                    if (!member.kind().equals("METHOD"))
+                        throw new IllegalArgumentException("Unsupported hierarchy member.");
                     if (!member.typeParameters().isEmpty() || !member.thrownTypes().isEmpty())
                         throw new IllegalArgumentException("Hierarchy methods require primitive signatures without throws clauses.");
                     String raw = sourceSlice(source, member.sourceSpan());
@@ -197,8 +230,9 @@ public final class JavaParser implements LanguageParser {
                             || member.modifiers().contains("private") || member.modifiers().contains("synchronized")
                             || (type.kind().equals("INTERFACE") && member.hasBody()))
                         throw new IllegalArgumentException("Only primitive virtual methods and abstract interface methods are supported.");
+                    body = normalizeThisQualifiedMembers(body);
                     if (Pattern.compile("\\b(?:this|super|new|null)\\b").matcher(maskCommentsAndLiterals(body)).find())
-                        throw new IllegalArgumentException("Hierarchy method bodies cannot use this, super, null or object creation yet.");
+                        throw new IllegalArgumentException("Hierarchy methods cannot use super, null or object creation.");
                     String signature = member.type().orElseThrow().name() + " " + member.name() + raw.substring(open, close + 1);
                     var parsed = parser.parse(normalizeBooleanTypes(signature + " " + (body.isEmpty() ? "{}" : body)));
                     if (!parsed.successful()) throw new IllegalArgumentException("Unsupported hierarchy method body: " + member.name());
@@ -215,7 +249,7 @@ public final class JavaParser implements LanguageParser {
                 classes.add(new com.tascode.codebridge.ir.ClassDeclaration(1, SourceSpan.point(1, 1), type.name(),
                         type.kind().equals("INTERFACE") ? com.tascode.codebridge.ir.ClassDeclaration.Kind.INTERFACE
                                 : com.tascode.codebridge.ir.ClassDeclaration.Kind.CLASS,
-                        modifiers, "public", List.of(), type.superclass(), type.interfaces(), List.of(), List.of(), methods, List.of()));
+                        modifiers, "public", List.of(), type.superclass(), type.interfaces(), fields, constructors, methods, List.of()));
             }
             if (functions.size() > 1) throw new IllegalArgumentException("Only one main method is supported.");
             return new ParseResult(new com.tascode.codebridge.ir.Program(1, SourceSpan.point(1, 1), functions,
@@ -252,14 +286,28 @@ public final class JavaParser implements LanguageParser {
         String syntax = maskCommentsAndLiterals(body);
         String names = types.stream().map(Pattern::quote).collect(java.util.stream.Collectors.joining("|"));
         Matcher declarations = Pattern.compile("\\b(" + names + ")\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*new\\s+("
-                + names + ")\\s*\\(\\s*\\)\\s*;").matcher(syntax);
+                + names + ")\\s*\\(([^()]*)\\)\\s*;").matcher(syntax);
         var edits = new java.util.ArrayList<TextEdit>();
-        while (declarations.find()) edits.add(new TextEdit(declarations.start(), declarations.end(),
-                "__codebridge_ref_" + declarations.group(1) + " " + declarations.group(2)
-                        + " = __codebridge_new_" + declarations.group(3) + "();"));
+        while (declarations.find()) {
+            String args = declarations.group(4).strip();
+            int argumentsStart = declarations.start(4);
+            int argumentsEnd = declarations.end(4);
+            if (!maskCommentsAndLiterals(body.substring(argumentsStart, argumentsEnd))
+                    .equals(body.substring(argumentsStart, argumentsEnd)))
+                throw new IllegalArgumentException("Constructor arguments must be simple primitive expressions without comments or literals.");
+            if (!args.isEmpty() && !Pattern.matches(
+                    "(?:-?\\d+(?:\\.\\d+)?[lLfFdD]?|true|false|[A-Za-z_$][\\w$]*)(?:\\s*,\\s*(?:-?\\d+(?:\\.\\d+)?[lLfFdD]?|true|false|[A-Za-z_$][\\w$]*))*",
+                    args))
+                throw new IllegalArgumentException("Constructor arguments must be primitive literals or local names.");
+            String creation = "__codebridge_new_" + declarations.group(3)
+                    + (args.isEmpty() ? "()" : "(" + args + ")");
+            edits.add(new TextEdit(declarations.start(), declarations.end(),
+                    "__codebridge_ref_" + declarations.group(1) + " " + declarations.group(2)
+                            + " = " + creation + ";"));
+        }
         String result = applyTextEdits(body, edits);
         if (Pattern.compile("\\b(?:new|this|super|null)\\b").matcher(maskCommentsAndLiterals(result)).find())
-            throw new IllegalArgumentException("Hierarchy objects require local no-argument construction.");
+            throw new IllegalArgumentException("Hierarchy objects require local construction with supported primitive arguments.");
         return result;
     }
 

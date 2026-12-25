@@ -15,8 +15,9 @@ Its focused Java-to-C++ test compiled the generated C++; Docker runtime
 comparison was skipped because Docker was unavailable to that test process.
 
 The current full offline Maven suite passed with 245 tests, zero failures and
-40 Docker-dependent skips. The new stateful hierarchy test compiled generated
-C++; its runtime comparison was skipped because Docker was unavailable.
+40 Docker-dependent skips. The hierarchy and collection regression tests
+compiled their generated C++; runtime comparisons were skipped because Docker
+was unavailable.
 
 **Audit date:** 2026-11-04  
 **Scope:** Read-only technical audit plus this document. No implementation files were changed for this audit. Existing uncommitted repository changes were present and were left untouched.

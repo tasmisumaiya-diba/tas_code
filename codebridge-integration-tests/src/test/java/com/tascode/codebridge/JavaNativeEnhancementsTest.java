@@ -176,14 +176,22 @@ class JavaNativeEnhancementsTest {
                     public static void main(String[] args) {
                         List<Integer> values = new ArrayList<>();
                         values.add(10);
-                        values.add(20);
+                        values.add(1, 20);
+                        values.add(2, 30);
+                        values.add(3, 30);
                         int previous = values.set(1, 30);
                         boolean contains = values.contains(30);
+                        int firstIndex = values.indexOf(30);
+                        int lastIndex = values.lastIndexOf(30);
                         int removed = values.remove(0);
                         System.out.println(previous);
                         System.out.println(contains);
+                        System.out.println(firstIndex);
+                        System.out.println(lastIndex);
                         System.out.println(removed);
                         System.out.println(values.get(0));
+                        values.clear();
+                        System.out.println(values.isEmpty());
                     }
                 }
                 """;
@@ -193,6 +201,7 @@ class JavaNativeEnhancementsTest {
         assertTrue(output.contains("codeBridgeJavaListSet"), output);
         assertTrue(output.contains("codeBridgeJavaListRemove"), output);
         assertTrue(output.contains("codeBridgeJavaListContains"), output);
+        assertTrue(output.contains("codeBridgeJavaListInsert"), output);
         assertCompiles(Language.CPP, output);
         compareWhenAvailable(source, Language.CPP, output, "");
     }

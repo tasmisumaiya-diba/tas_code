@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The Java-to-C++ local integer-list subset now also supports indexed `add`, `clear`, `indexOf`, and `lastIndexOf`, alongside the earlier list operations. The focused C++ compile check passes; Docker runtime comparison remains unavailable in this environment.
+
 - Java-to-C++ now supports primitive state and explicit primitive constructors in closed class/interface hierarchies, including generated shared-pointer construction with simple primitive arguments. The local integer-list subset now includes `set`, indexed `remove`, and `contains`. Full Maven suite: 245 tests, 0 failures, 40 Docker-dependent skips. Docker runtime comparison of the new hierarchy case remains unverified in this environment.
 
 - C++ → C now translates `cin` into indexed local array elements using typed `scanf` calls. Index expressions with side effects receive a diagnostic. Added positive compile and negative regression tests.

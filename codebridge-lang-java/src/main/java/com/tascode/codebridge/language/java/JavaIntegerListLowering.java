@@ -35,7 +35,7 @@ final class JavaIntegerListLowering {
             Matcher uses = use.matcher(syntax);
             while (uses.find()) {
                 if (uses.start() >= declarations.start() && uses.end() <= declarations.end()) continue;
-                Matcher operation = Pattern.compile("\\s*\\.\\s*(add|get|set|remove|contains|size|isEmpty)\\s*\\(")
+                Matcher operation = Pattern.compile("\\s*\\.\\s*(add|get|set|remove|contains|indexOf|lastIndexOf|clear|size|isEmpty)\\s*\\(")
                         .matcher(syntax.substring(uses.end()));
                 if (!operation.lookingAt()) return unsupported(source, "List aliases and escaping references are unsupported.");
                 String method = operation.group(1);
@@ -46,10 +46,13 @@ final class JavaIntegerListLowering {
                     case "set" -> "__codebridge_list_set";
                     case "remove" -> "__codebridge_list_remove";
                     case "contains" -> "__codebridge_list_contains";
+                    case "indexOf" -> "__codebridge_list_index_of";
+                    case "lastIndexOf" -> "__codebridge_list_last_index_of";
+                    case "clear" -> "__codebridge_list_clear";
                     case "size" -> "__codebridge_list_size";
                     default -> "__codebridge_list_empty";
                 };
-                boolean noArgument = method.equals("size") || method.equals("isEmpty");
+                boolean noArgument = method.equals("size") || method.equals("isEmpty") || method.equals("clear");
                 edits.add(new Edit(uses.start(), open + 1, marker + "(" + name + (noArgument ? "" : ", ")));
             }
         }

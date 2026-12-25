@@ -6,7 +6,7 @@ CodeBridge currently translates a deliberately restricted Java subset into C++ t
 
 ### Additional bounded Java-to-C++ support
 
-- Local `List<Integer>` / `ArrayList<Integer>` created empty support `add`, `size`, `isEmpty`, `get`, `set`, indexed `remove`, and `contains`. References cannot escape or be aliased. Other element types, collection APIs and null elements are not supported by this path.
+- Local `List<Integer>` / `ArrayList<Integer>` created empty support append/indexed `add`, `size`, `isEmpty`, `get`, `set`, indexed `remove`, `contains`, `indexOf`, `lastIndexOf`, and `clear`. References cannot escape or be aliased. Other element types, collection APIs and null elements are not supported by this path.
 - Closed top-level class/interface hierarchies support mutable primitive instance fields, literal field initializers, explicit primitive constructors, primitive instance methods, abstract methods, overriding and virtual dispatch through local references. Constructor bodies are limited to assignments to `this.field` from matching primitive parameters or supported int expressions. Calls through interfaces and base types use shared pointers. Generic hierarchies, constructor delegation, default interface methods, object aliases and general reference values remain restricted.
 - A restricted `try/catch` path maps selected Java runtime exception types and literal-message throws to a C++ exception hierarchy. `finally`, try-with-resources, custom exceptions and declared throws remain unsupported.
 

@@ -245,10 +245,13 @@ class JavaNativeEnhancementsTest {
                 }
                 public class Main extends Base {
                     private int extra;
+                    public Main() { this.extra = 0; }
                     public Main(int extra) { this.extra = extra; }
                     @Override public int value() { return base + extra; }
                     public static void main(String[] args) {
+                        Value defaultValue = new Main();
                         Value value = new Main(38);
+                        System.out.println(defaultValue.value());
                         System.out.println(value.value());
                     }
                 }
@@ -256,7 +259,9 @@ class JavaNativeEnhancementsTest {
         var result = CodeBridge.createPipeline().convert(Language.JAVA, Language.CPP, source);
         assertTrue(result.successful(), result.diagnostics().toString());
         String output = result.output().orElseThrow();
+        assertTrue(output.contains("Main()"), output);
         assertTrue(output.contains("Main(int extra)"), output);
+        assertTrue(output.contains("make_shared<Main>()"), output);
         assertTrue(output.contains("make_shared<Main>(38)"), output);
         assertCompiles(Language.CPP, output);
         compareWhenAvailable(source, Language.CPP, output, "");
